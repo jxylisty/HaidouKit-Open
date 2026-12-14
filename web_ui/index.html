@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HaidouKit Open · 海克斯大乱斗开源助手</title>
+  <link rel="icon" type="image/x-icon" href="/assets/haidoukit.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <canvas id="fx-canvas"></canvas>
+
+  <!-- 无边框窗口边缘缩放热区 -->
+  <div class="win-resizer r-n" onmousedown="winResizeStart(event,'n')"></div>
+  <div class="win-resizer r-s" onmousedown="winResizeStart(event,'s')"></div>
+  <div class="win-resizer r-w" onmousedown="winResizeStart(event,'w')"></div>
+  <div class="win-resizer r-e" onmousedown="winResizeStart(event,'e')"></div>
+  <div class="win-resizer r-nw" onmousedown="winResizeStart(event,'nw')"></div>
+  <div class="win-resizer r-ne" onmousedown="winResizeStart(event,'ne')"></div>
+  <div class="win-resizer r-sw" onmousedown="winResizeStart(event,'sw')"></div>
+  <div class="win-resizer r-se" onmousedown="winResizeStart(event,'se')"></div>
+
+  <div class="app-shell">
+    <!-- 统一 44px 海克斯顶栏 -->
+    <header class="titlebar" onmousedown="if(!event.target.closest('button,input,select,.btn,.pill-btn,.win-btn,.tb-interactive')) winDragStart(event)" ondblclick="if(!event.target.closest('button,input,select,.btn,.pill-btn,.win-btn,.tb-interactive')) winToggleMax()">
+      <div class="titlebar-left">
+        <img class="titlebar-logo" src="/assets/haidoukit.png" alt="幽灵魄罗" draggable="false" />
+        <span class="titlebar-name">HAIDOUKIT OPEN</span>
+        <span class="titlebar-sep"></span>
+        <span id="pill-me" class="pill warn tb-pill tb-interactive" style="cursor:pointer;" onclick="reconnectGlobalLcu()" title="点击立即重新检测英雄联盟客户端连接">客户端未连接</span>
+        <span id="foot-phase" class="tb-phase">未在游戏中</span>
+        <span class="tb-status"><span class="status-dot" id="foot-dot"></span><span id="foot-status">就绪</span></span>
+      </div>
+
+      <div class="titlebar-right">
+        <button id="btn-overlay" class="btn btn-accent tb-btn" onclick="toggleOverlay()">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+          <span>悬浮窗</span>
+          <span id="ov-ct-dot" class="ct-dot" title="鼠标穿透已开启" style="display:none;"></span>
+        </button>
+        <div class="titlebar-controls" onmousedown="event.stopPropagation()" ondblclick="event.stopPropagation()">
+          <button class="win-btn" title="最小化" onclick="winMinimize()">
+            <svg viewBox="0 0 12 12"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <button class="win-btn" id="btn-win-max" title="最大化" onclick="winToggleMax()">
+            <svg class="ico-max" viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+            <svg class="ico-restore" viewBox="0 0 12 12"><path d="M3.5 4V2.5C3.5 2.2 3.7 2 4 2H9.5C9.8 2 10 2.2 10 2.5V8C10 8.3 9.8 8.5 9.5 8.5H8" fill="none" stroke="currentColor" stroke-width="1.1"/><rect x="2" y="4" width="6" height="6" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn win-close" title="关闭" onclick="winClose()">
+            <svg viewBox="0 0 12 12"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主体：左侧 62px 图标导航 + 主内容区 -->
+    <div class="app-body">
+      <nav class="side-rail" id="nav-bar">
+        <button class="rail-btn nav-tab active" data-tab="match" title="当前对局">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/><path d="M9.5 6.5L21 18v3h-3L6.5 9.5"/></svg>
+          <span>对局</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="history" title="战绩查询">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg>
+          <span>战绩</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="review" title="单局复盘">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h3"/></svg>
+          <span>复盘</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="elo" title="近期状态与表现分析">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18M6 15l4-4 4 3 6-8"/><path d="M16 6h4v4"/></svg>
+          <span>状态</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="wiki" title="英雄图鉴与手册">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>资料</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="auto" title="自动化与备战席">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>自动化</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="lobby" title="创建对局与房间工具">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8"/><path d="M8 12h8"/></svg>
+          <span>房间</span>
+        </button>
+        <button class="rail-btn nav-tab" data-tab="chroma" title="精粹炫彩商店">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
+          <span>炫彩</span>
+        </button>
+
+        <div class="rail-bottom">
+          <button class="rail-btn nav-tab" data-tab="settings" title="设置与数据中心">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>设置</span>
+          </button>
+          <div id="foot-ram" class="rail-ram mono" title="内存占用">RAM —</div>
+        </div>
+      </nav>
+
+      <main class="main-area" id="main-area"></main>
+    </div>
+  </div>
+
+  <!-- 侧滑详情抽屉 -->
+  <div class="drawer-backdrop" id="drawer-bg" onclick="if(event.target===this) closeDrawer()">
+    <div class="drawer" id="drawer-body"></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="/app.js"></script>
+  <script src="/review.js"></script>
+  <script src="/chroma.js"></script>
+</body>
+</html>

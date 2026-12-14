@@ -1,0 +1,26 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+build/
+dist/
+*.spec
+*.zip
+
+# Runtime caches & user data
+*.json
+!package.json
+settings.json
+automation.json
+overlay_pos.json
+match_history_cache.json
+players.json
+encounters.json
+scout_cache.json
+state/
+
+# Downloaded public assets (only commit app icon)
+assets/*
+!assets/haidoukit.ico
+!assets/haidoukit.png

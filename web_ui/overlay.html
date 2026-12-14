@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>HaidouKit Overlay</title>
+  <style>
+    :root {
+      --bg: #050f1e;
+      --card: rgba(12, 26, 48, 0.92);
+      --gold: #c8aa6e;
+      --gold-dim: rgba(200, 170, 110, 0.36);
+      --gold-bright: #f0e6d2;
+      --cyan: #0bc6e3;
+      --ok: #2ee59d;
+      --warn: #e8b84b;
+      --bad: #ff5c6c;
+      --blue: #39b8ff;
+      --red: #ff5c6c;
+      --dim: #a8a294;
+    }
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100vw; height: 100vh;
+      background: var(--bg); color: var(--gold-bright);
+      font-family: 'Microsoft YaHei UI', sans-serif;
+      font-size: 13px; overflow: hidden;
+    }
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(200, 170, 110, 0.28); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(11, 198, 227, 0.65); }
+
+    .frame {
+      width: 100%; height: 100%;
+      border: 1px solid var(--gold);
+      box-shadow: inset 0 0 18px rgba(11, 198, 227, 0.14);
+      display: flex; flex-direction: column;
+      padding: 10px 12px;
+      position: relative;
+    }
+    .top-glow {
+      position: absolute; top: 0; left: 25%; right: 25%; height: 2px;
+      background: linear-gradient(90deg, transparent, var(--cyan), transparent);
+      animation: pulse 2.6s ease-in-out infinite;
+    }
+    @keyframes pulse { 0%,100% { opacity: 0.45; } 50% { opacity: 1; } }
+
+    .ov-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      height: 34px; padding-bottom: 6px; border-bottom: 1px solid var(--gold-dim);
+      cursor: move; flex-shrink: 0;
+    }
+    .ov-brand {
+      display: flex; align-items: center; gap: 7px;
+      font-weight: 800; letter-spacing: 0.5px;
+      min-width: 0; flex: 1; overflow: hidden; white-space: nowrap;
+    }
+    .ov-dot {
+      width: 8px; height: 8px; flex-shrink: 0;
+      transform: rotate(45deg); background: var(--cyan); box-shadow: 0 0 8px var(--cyan);
+    }
+    .ov-sub {
+      font-size: 11px; color: var(--dim); font-weight: 400;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .ov-btns { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .ov-icon-btn {
+      width: 28px; height: 28px; padding: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: rgba(22, 43, 73, 0.88); color: var(--gold-bright);
+      border: 1px solid var(--gold-dim); border-radius: 7px;
+      cursor: pointer; flex-shrink: 0;
+      transition: border-color 0.16s, background 0.16s, color 0.16s;
+    }
+    .ov-icon-btn:hover { border-color: var(--cyan); background: rgba(11, 198, 227, 0.14); }
+    .ov-icon-btn.active {
+      color: var(--warn); border-color: var(--warn);
+      background: rgba(232, 184, 75, 0.16);
+      box-shadow: 0 0 8px rgba(232, 184, 75, 0.25);
+    }
+    .ov-icon-btn.close:hover { color: var(--bad); border-color: var(--bad); }
+
+    .ct-banner {
+      display: none; align-items: center; justify-content: center; gap: 6px;
+      margin-top: 6px; padding: 3px 8px; border-radius: 6px;
+      background: rgba(232, 184, 75, 0.12); border: 1px solid rgba(232, 184, 75, 0.35);
+      color: var(--warn); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex-shrink: 0;
+    }
+    .ct-banner.show { display: flex; }
+
+    .ov-toast {
+      display: none; margin-top: 6px; padding: 4px 8px; border-radius: 6px;
+      background: rgba(11, 198, 227, 0.16); border: 1px solid var(--cyan);
+      color: var(--gold-bright); font-size: 11.5px; text-align: center; flex-shrink: 0;
+    }
+    .ov-toast.show { display: block; }
+
+    .ov-body { flex: 1; overflow-y: auto; padding-top: 6px; padding-right: 4px; }
+    .ov-action-row { display: flex; gap: 6px; margin-top: 6px; }
+    .ov-mini-btn {
+      flex: 1; height: 26px; border-radius: 6px; font-size: 11.5px; font-weight: 700;
+      border: 1px solid rgba(11, 198, 227, 0.45); background: rgba(11, 198, 227, 0.14);
+      color: var(--gold-bright); cursor: pointer; transition: background 0.14s, border-color 0.14s;
+    }
+    .ov-mini-btn:hover { background: rgba(11, 198, 227, 0.28); border-color: var(--cyan); }
+    .ov-mini-btn.gold { border-color: var(--gold-dim); background: rgba(200, 170, 110, 0.16); color: var(--gold); }
+    .ov-mini-btn.gold:hover { background: rgba(200, 170, 110, 0.30); border-color: var(--gold); }
+    .bench-eye {
+      width: 22px; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.12);
+      background: rgba(9, 20, 40, 0.7); color: var(--dim); font-size: 11px;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+    .bench-eye:hover { color: var(--cyan); border-color: var(--cyan); }
+    .sec { font-size: 12px; font-weight: 700; color: var(--gold); margin: 10px 0 6px; display:flex; justify-content:space-between; align-items:center; }
+
+    .hero-card {
+      display: flex; gap: 10px; padding: 10px;
+      background: var(--card); border: 1px solid var(--gold-dim); border-radius: 10px;
+    }
+    .hero-av { width: 52px; height: 52px; border-radius: 8px; border: 1px solid var(--gold); object-fit: cover; flex-shrink: 0; }
+    .items-row { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; }
+    .item-ic { width: 25px; height: 25px; border-radius: 5px; border: 1px solid var(--gold-dim); object-fit: cover; }
+
+    .bench-grid {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px;
+    }
+    .bench-card {
+      display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden;
+      padding: 6px 7px; border-radius: 8px; cursor: pointer;
+      background: rgba(15, 31, 56, 0.86); border: 1px solid var(--gold-dim);
+      transition: border-color 0.14s, transform 0.14s, background 0.14s;
+    }
+    .bench-card:hover { border-color: var(--cyan); background: rgba(19, 52, 77, 0.9); transform: translateY(-1px); }
+    .bench-card.prio { border-color: var(--gold); background: rgba(200, 170, 110, 0.14); }
+    .bench-card.rec { border-color: var(--ok); background: rgba(46, 229, 157, 0.08); box-shadow: 0 0 10px rgba(46, 229, 157, 0.16); }
+    .bench-av { width: 32px; height: 32px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
+    .bench-tier {
+      font-size: 9.5px; font-weight: 800; padding: 0 4px; border-radius: 4px; line-height: 1.35; flex-shrink: 0;
+    }
+    .bt-1 { background: rgba(240, 185, 65, 0.22); color: #f0b941; }
+    .bt-2 { background: rgba(11, 198, 227, 0.18); color: #0bc6e3; }
+    .bt-3 { background: rgba(46, 229, 157, 0.16); color: #2ee59d; }
+    .bt-4, .bt-5 { background: rgba(168, 162, 148, 0.16); color: var(--dim); }
+    .bench-dmg {
+      font-size: 9.5px; padding: 0 4px; border-radius: 4px; color: var(--dim); background: rgba(255,255,255,0.06); flex-shrink: 0;
+    }
+    .bench-dmg.need { color: var(--cyan); background: rgba(11, 198, 227, 0.16); border: 1px solid rgba(11, 198, 227, 0.35); }
+
+    .build-grp {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 8px; margin-bottom: 4px; border-radius: 7px;
+      background: rgba(15, 31, 56, 0.65);
+    }
+    .build-lbl { font-size: 11px; color: var(--dim); width: 42px; flex-shrink: 0; }
+    .dmg-track { height: 6px; border-radius: 4px; background: #c586ff; overflow: hidden; margin-top: 5px; }
+    .dmg-fill { height: 100%; background: #ff9b4a; }
+
+    .elo-bar-box {
+      padding: 8px 10px; border-radius: 8px;
+      background: var(--card); border: 1px solid var(--gold-dim);
+    }
+    .elo-track { height: 8px; border-radius: 4px; background: rgba(255, 92, 108, 0.45); overflow: hidden; margin-top: 5px; }
+    .elo-fill { height: 100%; background: var(--blue); }
+
+    .aug-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 8px; margin-bottom: 4px; border-radius: 7px;
+      background: rgba(15, 31, 56, 0.72);
+    }
+    .aug-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .aug-ic { width: 24px; height: 24px; border-radius: 4px; border: 1px solid var(--gold-dim); flex-shrink: 0; }
+    .aug-placeholder {
+      width: 24px; height: 24px; border-radius: 4px;
+      border: 1px solid var(--gold-dim); background: rgba(11, 198, 227, 0.08);
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+
+    .teams-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .team-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 3px 4px; border-radius: 5px; font-size: 12px; cursor: pointer;
+    }
+    .team-row:hover { background: rgba(11, 198, 227, 0.14); }
+    .team-left { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .mini-av { width: 22px; height: 22px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
+    .form-tag { font-size: 10.5px; padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,0.06); }
+    #ov-orb { display: none; }
+    body.ov-compact, html:has(body.ov-compact) { background: #071422; }
+    body.ov-compact .frame { display: none; }
+    body.ov-compact #ov-orb {
+      position: relative;
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      border-radius: 50%;
+      padding: 0;
+      border: none;
+      cursor: grab;
+      overflow: hidden;
+      background: conic-gradient(from 135deg, #f3dca6 0deg, #c8aa6e 70deg, #755729 145deg, #e5c888 225deg, #684d23 295deg, #f3dca6 360deg);
+      box-shadow: inset 0 1px 2px rgba(255, 248, 224, 0.7), inset 0 -1px 3px rgba(18, 12, 4, 0.85);
+      transition: filter 0.18s ease, background 0.18s ease;
+    }
+    body.ov-compact #ov-orb:active { cursor: grabbing; }
+    #ov-orb .orb-ring-spin {
+      position: absolute;
+      inset: 1.5px;
+      pointer-events: none;
+      animation: orbSpin 18s linear infinite;
+      opacity: 0.85;
+      z-index: 3;
+    }
+    #ov-orb .orb-ring-spin svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #ov-orb .orb-core {
+      position: absolute;
+      inset: 3.5px;
+      border-radius: 50%;
+      overflow: hidden;
+      border: 1px solid rgba(11, 198, 227, 0.45);
+      background: radial-gradient(circle at 40% 34%, #103249, #050f1c 78%);
+      box-shadow: inset 0 0 10px rgba(11, 198, 227, 0.35);
+      z-index: 1;
+      transition: transform 0.18s cubic-bezier(0.22, 1.3, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    #ov-orb .orb-core img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      pointer-events: none;
+      transform: scale(1.12);
+    }
+    #ov-orb .orb-core img.is-poro {
+      transform: scale(1.30);
+    }
+    #ov-orb .orb-sheen {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      background: linear-gradient(150deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.03) 38%, transparent 55%);
+      pointer-events: none;
+    }
+    #ov-orb.orb-select {
+      background: conic-gradient(from 135deg, #8bf6ff 0deg, #0bc6e3 75deg, #c8aa6e 150deg, #0bc6e3 230deg, #0a697f 300deg, #8bf6ff 360deg);
+    }
+    #ov-orb.orb-select .orb-core {
+      border-color: rgba(11, 198, 227, 0.85);
+      box-shadow: inset 0 0 14px rgba(11, 198, 227, 0.55);
+    }
+    #ov-orb.orb-game {
+      background: conic-gradient(from 135deg, #7dffcb 0deg, #2ee59d 75deg, #c8aa6e 160deg, #2ee59d 245deg, #1b7856 310deg, #7dffcb 360deg);
+    }
+    #ov-orb.orb-game .orb-core {
+      border-color: rgba(46, 229, 157, 0.72);
+    }
+    #ov-orb:hover .orb-core,
+    #ov-orb:focus-visible .orb-core {
+      transform: scale(1.04);
+      border-color: #aef7ff;
+    }
+    #ov-orb:hover .orb-ring-spin { opacity: 1; }
+    #ov-orb:focus-visible { outline: 2px solid #b2faff; outline-offset: -4px; }
+
+    .frame.edge-collapsing {
+      border-color: var(--cyan);
+      box-shadow: inset 0 0 24px rgba(11, 198, 227, 0.28);
+    }
+    .ov-edge-hint {
+      position: absolute;
+      inset: 42px 10px 10px;
+      z-index: 25;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 16px;
+      border-radius: 10px;
+      background: rgba(5, 16, 32, 0.82);
+      border: 1.5px dashed rgba(11, 198, 227, 0.78);
+      color: var(--gold-bright);
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      pointer-events: none;
+      box-shadow: inset 0 0 24px rgba(11, 198, 227, 0.2);
+    }
+    .ov-edge-hint.show { display: flex; }
+
+    @keyframes orbSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .top-glow, #ov-orb .orb-ring-spin { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <button id="ov-orb" type="button" class="orb-idle" title="点击展开悬浮窗 · 拖动可调整停靠位置" aria-label="展开悬浮窗">
+    <span class="orb-ring-spin" aria-hidden="true">
+      <svg viewBox="0 0 64 64" fill="none">
+        <circle cx="32" cy="32" r="30" stroke="url(#orbCyanGrad)" stroke-width="1.2" stroke-dasharray="12 10 4 10" stroke-linecap="round"/>
+        <defs>
+          <linearGradient id="orbCyanGrad" x1="0" y1="0" x2="64" y2="64">
+            <stop offset="0%" stop-color="#8bf6ff"/>
+            <stop offset="50%" stop-color="#f0d9a3"/>
+            <stop offset="100%" stop-color="#0bc6e3"/>
+          </linearGradient>
+        </defs>
+      </svg>
+    </span>
+    <span class="orb-core">
+      <img id="ov-orb-img" class="is-poro" src="/assets/haidoukit.png" alt="HaidouKit" draggable="false" />
+      <span class="orb-sheen" aria-hidden="true"></span>
+    </span>
+  </button>
+  <div class="frame" id="ov-frame">
+    <div class="top-glow"></div>
+    <div class="ov-edge-hint" id="ov-edge-hint"></div>
+    <div class="ov-header" id="ov-drag">
+      <div class="ov-brand">
+        <span class="ov-dot"></span>
+        <span>HAIDOUKIT</span>
+        <span id="ov-auto" class="ov-sub"></span>
+      </div>
+      <div class="ov-btns">
+        <button class="ov-icon-btn" id="btn-ct" title="鼠标穿透（开启时移至顶栏或按 Alt 可拖动/取消，Alt+F9 切换）" onclick="toggleCt()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 4l7 17 2.5-6.5L20 12 4 4z"/>
+            <path d="M14 14l6 6" stroke-dasharray="2 2"/>
+          </svg>
+        </button>
+        <button class="ov-icon-btn" title="自动贴靠客户端 / 归位到屏幕安全区" onclick="resetPos()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="7"/>
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+          </svg>
+        </button>
+        <button id="ov-collapse" class="ov-icon-btn" type="button" title="收成贴边圆球" aria-label="收成贴边圆球" onclick="setCompact(true)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M9 12h6" stroke-linecap="round"/></svg>
+        </button>
+        <button class="ov-icon-btn close" title="隐藏悬浮窗" onclick="closeOv()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="ct-banner" id="ct-banner">穿透中 · 移至顶栏可拖动或点图标取消 (Alt+F9)</div>
+    <div class="ov-toast" id="ov-toast"></div>
+    <div class="ov-body" id="ov-body">
+      <div style="color:var(--dim);padding-top:26px;">等待对局…<br/><br/>拖动顶部栏可移动，进入游戏内将自动隐藏。</div>
+    </div>
+  </div>
+
+  <script>
+    async function _httpApiCall(method, args) {
+      const resp = await fetch("/__api/" + encodeURIComponent(method), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ args }),
+      });
+      const data = await resp.json();
+      if (!resp.ok && data && data.error) throw new Error(data.error);
+      return data;
+    }
+    const _apiProxy = new Proxy({}, {
+      get(_t, prop) {
+        if (typeof prop !== "string") return undefined;
+        return (...args) => {
+          const pw = window.pywebview && window.pywebview.api;
+          if (pw && typeof pw[prop] === "function") return pw[prop](...args);
+          return _httpApiCall(prop, args);
+        };
+      },
+    });
+    const api = () => _apiProxy;
+    let lastSig = "";
+    let toastTimer = null;
+    let previewData = null; // { hero, augments, badAugments }
+    let previewVersion = 0;
+    let lastState = null;
+    let compactPending = false;
+
+    function syncCompactUi(compact, side) {
+      document.body.classList.toggle("ov-compact", compact === true);
+      if (compact) setEdgeHint("");
+    }
+    window.syncCompactUi = syncCompactUi;
+
+    function setEdgeHint(side) {
+      const el = document.getElementById("ov-edge-hint");
+      const frame = document.getElementById("ov-frame");
+      if (!el || !frame) return;
+      if (side === "left" || side === "right") {
+        el.textContent = side === "left" ? "« 松手收成左侧悬浮球" : "松手收成右侧悬浮球 »";
+        el.classList.add("show");
+        frame.classList.add("edge-collapsing");
+      } else {
+        el.classList.remove("show");
+        frame.classList.remove("edge-collapsing");
+      }
+    }
+    window.setEdgeHint = setEdgeHint;
+
+    async function setCompact(compact) {
+      if (compactPending) return;
+      compactPending = true;
+      try {
+        const result = await api().set_overlay_compact(compact);
+        if (!result?.ok) throw new Error(result?.error || "切换悬浮窗失败");
+        syncCompactUi(result.compact === true, result.side || "");
+        document.getElementById(result.compact ? "ov-orb" : "ov-collapse")?.focus();
+      } catch (error) {
+        if (!document.body.classList.contains("ov-compact")) ovToast(error.message);
+        else {
+          const ball = document.getElementById("ov-orb");
+          ball.title = error.message + "，点击重试";
+          ball.setAttribute("aria-label", ball.title);
+        }
+      } finally {
+        compactPending = false;
+      }
+    }
+
+    const orbEl = document.getElementById("ov-orb");
+    orbEl.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      Promise.resolve(api().overlay_orb_drag_start()).catch(() => {});
+    });
+    orbEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        setCompact(false);
+      }
+    });
+
+    document.querySelector(".frame").addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest("button, a, input, select, .bench-card, .team-row")) return;
+      const bodyEl = document.getElementById("ov-body");
+      if (bodyEl && (e.target === bodyEl || bodyEl.contains(e.target))) {
+        const br = bodyEl.getBoundingClientRect();
+        if (e.clientX >= br.left + bodyEl.clientWidth - 2) return;
+      }
+      e.preventDefault();
+      Promise.resolve(api().overlay_drag_start()).catch(() => {});
+    });
+
+    function ovToast(msg) {
+      const el = document.getElementById("ov-toast");
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function syncCtUi(ct) {
+      const b = document.getElementById("btn-ct");
+      const ban = document.getElementById("ct-banner");
+      if (b) b.classList.toggle("active", !!ct);
+      if (ban) ban.classList.toggle("show", !!ct);
+    }
+
+    async function toggleCt() {
+      if (!api()) return;
+      const r = await api().toggle_overlay_click_through();
+      if (r && r.ok) syncCtUi(r.clickThrough);
+    }
+    async function resetPos() { if (api()) await api().reset_overlay_pos(); }
+    async function closeOv() { if (api()) await api().close_overlay(); }
+    function jumpMain(puuid) { if (puuid && api()) api().open_player_in_main(puuid); }
+
+    async function grabBench(cid) {
+      if (!api() || !cid) return;
+      const r = await api().overlay_bench_swap(cid);
+      if (r && r.ok) {
+        clearPreview();
+        ovToast(`已抢到备战席英雄：${r.name}`);
+      } else ovToast((r && r.error) || "抢人失败");
+    }
+
+    async function previewBenchHero(e, cid) {
+      if (e) e.stopPropagation();
+      if (!api() || !cid || lastState?.mode !== "champ_select") return;
+      const version = ++previewVersion;
+      const r = await api().overlay_preview_hero(cid);
+      if (version !== previewVersion) return;
+      if (r && r.ok) {
+        previewData = { hero: r.hero, augments: r.augments || [], badAugments: r.badAugments || [] };
+        lastSig = "";
+        if (lastState) render(lastState);
+      } else {
+        ovToast((r && r.error) || "读取英雄攻略失败");
+      }
+    }
+
+    function discardPreview() {
+      previewVersion += 1;
+      previewData = null;
+      lastSig = "";
+    }
+
+    function clearPreview() {
+      discardPreview();
+      if (lastState) render(lastState);
+    }
+
+    async function applyRunes(cid, mapId) {
+      if (!api() || !cid) return;
+      const r = await api().apply_recommended_runes(cid, mapId || 12, "NONE");
+      if (r && r.ok) ovToast(`已套用符文：${r.pageName}`);
+      else ovToast((r && r.error) || "套用符文失败");
+    }
+
+    async function applySpells(cid, mapId) {
+      if (!api()) return;
+      const r = await api().apply_recommended_spells(cid, mapId || 12, "NONE");
+      if (r && r.ok) ovToast(`已套用技能：${r.spell1Name} + ${r.spell2Name} (闪现:${r.flashKey})`);
+      else ovToast((r && r.error) || "套用技能失败");
+    }
+
+    function esc(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+
+    function render(st) {
+      if (lastState && (lastState.mode !== st.mode || lastState.myHero?.id !== st.myHero?.id)) {
+        discardPreview();
+      }
+      lastState = st;
+      if (typeof st.compact === "boolean") {
+        syncCompactUi(st.compact, st.orbSide || "");
+      }
+      const orb = document.getElementById("ov-orb");
+      const orbImg = document.getElementById("ov-orb-img");
+      if (orb) {
+        orb.classList.toggle("orb-select", st.mode === "champ_select");
+        orb.classList.toggle("orb-game", st.mode === "in_game");
+        orb.classList.toggle("orb-idle", st.mode !== "champ_select" && st.mode !== "in_game");
+      }
+      if (orbImg) {
+        const hasHero = !!(st.myHero && st.myHero.iconUrl);
+        const targetSrc = hasHero ? st.myHero.iconUrl : "/assets/haidoukit.png";
+        orbImg.classList.toggle("is-poro", !hasHero);
+        if (orbImg.getAttribute("src") !== targetSrc) {
+          orbImg.setAttribute("src", targetSrc);
+        }
+      }
+      document.getElementById("ov-auto").textContent = (st.autoText || "") + (st.hideInGame ? " · 局内隐藏" : "");
+      syncCtUi(st.clickThrough);
+
+      const sig = JSON.stringify([st.mode, st.hasMatch, st.bench, st.myHero?.id, st.teamElo, st.myTeam, st.theirTeam, st.augments?.length, previewData?.hero?.id]);
+      if (sig === lastSig) return;
+      lastSig = sig;
+
+      const body = document.getElementById("ov-body");
+      if (!st.hasMatch && !(st.bench && st.bench.length)) {
+        body.innerHTML = `<div style="color:var(--dim);padding-top:24px;line-height:1.7;">等待对局…<br/>进大乱斗/峡谷选人后自动展示备战席抢人、一键符文技能与双方战力。<br/><br/>· 选人阶段：支持备战席一键抢人 / 预览攻略 / 一键符文技能<br/>· 进入对局：自动切换为己选英雄完整出装/海克斯推荐<br/>· 快捷收纳：往屏幕左/右边缘外拖动可快速收成海克斯悬浮球</div>`;
+        return;
+      }
+
+      const isPreview = Boolean(previewData && previewData.hero);
+      const mh = isPreview ? previewData.hero : st.myHero;
+      const te = st.teamElo || {};
+      const isSelect = st.mode === "champ_select";
+      const mapId = st.mapId || 12;
+      const hexSvg = (col) => `<span class="aug-placeholder" style="border-color:${col};"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="${col}" stroke-width="2"><polygon points="12 2 20 8.5 20 15.5 12 22 4 15.5 4 8.5 12 2"/></svg></span>`;
+
+      const teamRow = (p, bcol) => {
+        const rf = p.recentForm;
+        const streak = rf && rf.streak >= 2 ? `🔥${rf.streak}` : rf && rf.streak <= -2 ? `❄️${Math.abs(rf.streak)}` : "";
+        const wr = rf ? `${rf.winRate}%` : "";
+        const swap = p.flashSwap ? "⚡易位" : "";
+        const boss = p.isEmperor ? "👑皇帝" : "";
+        const wrt = p.emperorTeam ? "👑皇帝车" : p.damageTeam ? "🧧红包车" : p.winRateTeam ? `🔥胜率${p.premade || "队"}` : "";
+        const extra = [boss, swap, wrt || p.premade, p.tag, streak || wr].filter(Boolean).slice(0, 2).join(" ");
+        const tagCol = (p.isEmperor || p.flashSwap || p.emperorTeam || p.damageTeam || p.winRateTeam) ? "var(--bad)" : "var(--warn)";
+        const bbItems = (p.balanceBuffs && p.balanceBuffs.items) || [];
+        const bbTip = bbItems.length ? ` | 平衡: ${bbItems.map((it) => `${it.short}${it.text}`).join(" ")}` : "";
+        return `
+          <div class="team-row" title="点击在主窗口查看战绩${esc(bbTip)}" onclick="jumpMain('${esc(p.puuid)}')">
+            <div class="team-left">
+              ${p.iconUrl ? `<img class="mini-av" decoding="async" style="border:1px solid ${bcol};" src="${p.iconUrl}" />` : ""}
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</span>
+              ${extra ? `<span class="form-tag" style="color:${tagCol};">${esc(extra)}</span>` : ""}
+            </div>
+            <span style="color:${(p.winRate || 0) >= 51 ? "var(--ok)" : "var(--dim)"};font-family:Consolas,monospace;font-weight:700;">${p.winRate != null ? `${p.winRate}%` : ""}</span>
+          </div>
+        `;
+      };
+
+      const dmgHintHtml = st.teamDmgHint
+        ? `<span style="color:${st.teamDmgHint.includes("缺") ? "var(--warn)" : "var(--dim)"};font-weight:${st.teamDmgHint.includes("缺") ? "700" : "400"};">${esc(st.teamDmgHint)}</span>`
+        : `<span style="color:var(--cyan);font-weight:400;">点卡片抢 · 点👁看攻略</span>`;
+
+      const benchHtml = (isSelect && st.bench && st.bench.length) ? `
+        <div class="sec"><span>备战席一键抢人</span>${dmgHintHtml}</div>
+        <div class="bench-grid">
+          ${st.bench.map((b) => {
+            const tCls = b.tier ? `bt-${b.tier.replace(/\D/g, "") || "3"}` : "";
+            const dlt = b.deltaWinRate;
+            const dltHtml = (dlt != null && Math.abs(dlt) >= 1.5)
+              ? `<span style="color:${dlt > 0 ? "var(--ok)" : "var(--bad)"};font-weight:700;">${dlt > 0 ? "+" : ""}${dlt}%</span>`
+              : "";
+            const cardCls = b.recommended ? "rec" : (b.inPriority ? "prio" : "");
+            return `
+            <div class="bench-card ${cardCls}" onclick="grabBench(${b.id})" title="点击立即从备战席换取 ${esc(b.name)}">
+              ${b.iconUrl ? `<img class="bench-av" decoding="async" src="${b.iconUrl}" />` : ""}
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:4px;min-width:0;">
+                  <span style="font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(b.name)}</span>
+                  ${b.tier ? `<span class="bench-tier ${tCls}">${esc(b.tier)}</span>` : ""}
+                  ${b.achieveBadge ? `<span style="font-size:9.5px;color:var(--gold);flex-shrink:0;" title="${esc(b.achieveBadge.tip)}">${esc(b.achieveBadge.text)}</span>` : ""}
+                  ${b.recommended ? `<span style="font-size:9.5px;color:var(--ok);font-weight:800;flex-shrink:0;">★推荐</span>` : (b.inPriority ? `<span style="font-size:9.5px;color:var(--gold);font-weight:700;flex-shrink:0;">优先</span>` : "")}
+                </div>
+                <div style="display:flex;align-items:center;gap:4px;font-size:10.5px;margin-top:1px;color:${(b.winRate || 0) >= 51 ? "var(--ok)" : "var(--dim)"};">
+                  <span>${b.winRate != null ? `${b.winRate}%` : "—"}</span>
+                  ${dltHtml}
+                  ${b.damageType ? `<span class="bench-dmg ${b.fillsNeed ? "need" : ""}">${esc(b.damageType)}</span>` : ""}
+                </div>
+              </div>
+              <button class="bench-eye" title="预览 ${esc(b.name)} 出装与海克斯" onclick="previewBenchHero(event, ${b.id})">👁</button>
+            </div>
+          `;
+          }).join("")}
+        </div>
+      ` : "";
+
+      function fmtSkillOrder(so) {
+        if (!so) return "";
+        if (Array.isArray(so)) return so.join(">");
+        if (typeof so === "object") {
+          const ord = String(so.order || "").trim().toUpperCase();
+          const seq = String(so.seq || "").trim().toUpperCase();
+          const mainLbl = ord.length >= 2 ? `主${ord[0]}副${ord[1]}` : (ord ? ord.split("").join(">") : "");
+          const seqLbl = seq ? seq.slice(0, 6) : "";
+          return [mainLbl, seqLbl].filter(Boolean).join(" · ");
+        }
+        return String(so);
+      }
+
+      const bGroups = (mh && mh.build) || {};
+      const buildLabels = [["starter", "出门"], ["core", "核心"], ["boots", "鞋子"], ["optional", "备选"]];
+      const skillTxt = fmtSkillOrder(mh && mh.skillOrder);
+      const inGameBuildHtml = (mh && Object.keys(bGroups).length) ? `
+        <div class="sec"><span>出装路线</span><span style="color:var(--dim);font-weight:400;">${skillTxt ? `加点：${esc(skillTxt)}` : ""}</span></div>
+        ${(isSelect ? [["core", "核心"], ["boots", "鞋子"]] : buildLabels).map(([k, lbl]) => (bGroups[k] && bGroups[k].length) ? `
+          <div class="build-grp">
+            <span class="build-lbl">${lbl}</span>
+            <div class="items-row" style="margin-top:0;flex:1;">${bGroups[k].map((i) => i.iconUrl ? `<img class="item-ic" title="${esc(i.name)} ${i.price ? `(${i.price})` : ""}" src="${i.iconUrl}" />` : "").join("")}</div>
+          </div>
+        ` : "").join("")}
+      ` : "";
+
+      const heroHtml = mh ? `
+        <div class="sec">
+          <span>${isPreview ? `预览英雄 · ${esc(mh.name)}` : (isSelect ? "当前已选英雄" : "己选英雄战术推荐")}</span>
+          ${isPreview ? `<button class="ov-mini-btn" style="flex:0;padding:0 8px;height:20px;font-size:10.5px;" onclick="clearPreview()">切回己选</button>` : `<span style="color:var(--dim);font-weight:400;">点击下方队友可查战绩</span>`}
+        </div>
+        <div class="hero-card">
+          ${mh.iconUrl ? `<img class="hero-av" src="${mh.iconUrl}" />` : ""}
+          <div style="flex:1;min-width:0;">
+            <div style="display:flex;align-items:baseline;gap:8px;">
+              <b style="font-size:15px;">${esc(mh.name)}</b>
+              ${mh.winRate != null ? `<span style="color:var(--ok);font-weight:700;">胜率 ${mh.winRate.toFixed(1)}%</span>` : ""}
+            </div>
+            ${mh.damage ? `
+              <div style="font-size:11px;color:var(--dim);margin-top:2px;">物理 ${mh.damage.physical}% / 魔法 ${mh.damage.magic}%</div>
+              <div class="dmg-track"><div class="dmg-fill" style="width:${mh.damage.physical}%;"></div></div>
+            ` : `<div class="items-row">${(mh.buildIcons || []).map((i) => i.iconUrl ? `<img class="item-ic" title="${esc(i.name)}" src="${i.iconUrl}" />` : "").join("")}</div>`}
+            ${isSelect ? `
+              <div class="ov-action-row">
+                ${st.hasRunes !== false ? `<button class="ov-mini-btn gold" onclick="applyRunes(${mh.id}, ${mapId})">一键符文</button>` : ""}
+                <button class="ov-mini-btn" onclick="applySpells(${mh.id}, ${mapId})">一键技能(D/F)</button>
+                ${isPreview ? `<button class="ov-mini-btn" style="flex:0.7;" onclick="grabBench(${mh.id})">抢</button>` : ""}
+              </div>
+            ` : ""}
+          </div>
+        </div>
+      ` : "";
+
+      const rawAugs = isPreview ? (previewData.augments || []) : (st.augments || []);
+      const rawBad = isPreview ? (previewData.badAugments || []) : (st.badAugments || []);
+      const augList = isSelect ? rawAugs.slice(0, isPreview ? 5 : 4) : rawAugs.slice(0, 6);
+      const badList = (!isSelect && rawBad) ? rawBad.slice(0, 3) : [];
+
+      body.innerHTML = `
+        ${benchHtml}
+        ${heroHtml}
+        ${inGameBuildHtml}
+
+        ${te.expectedWin != null ? `
+          <div class="sec"><span>ELO 实力对比</span><span>预期胜率 ${te.expectedWin}%</span></div>
+          <div class="elo-bar-box">
+            <div style="display:flex;justify-content:space-between;font-size:12px;">
+              <span style="color:var(--blue);font-weight:700;">我方均分 ${te.myAvg}</span>
+              <span style="color:var(--red);font-weight:700;">对方均分 ${te.theirAvg}</span>
+            </div>
+            <div class="elo-track"><div class="elo-fill" style="width:${te.expectedWin}%;"></div></div>
+          </div>
+        ` : ""}
+
+        ${augList.length ? `
+          <div class="sec"><span>海克斯推荐</span></div>
+          ${augList.map((a) => `
+            <div class="aug-row">
+              <div class="aug-left">
+                ${a.iconUrl ? `<img class="aug-ic" decoding="async" style="border-color:${a.rarityColor};" src="${a.iconUrl}" />` : hexSvg(a.rarityColor)}
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(a.name)}</span>
+              </div>
+              ${a.source === "mayhem" && a.winRate != null
+                ? `<span style="color:${(a.deltaWinRate || 0) >= 0 ? "var(--ok)" : "var(--bad)"};font-family:Consolas,monospace;font-weight:700;white-space:nowrap;">${a.grade ? `<span style="color:var(--gold);margin-right:4px;">${esc(a.grade)}</span>` : ""}${(a.winRate * 100).toFixed(1)}% <span style="font-size:10.5px;opacity:0.85;">(${(a.deltaWinRate || 0) >= 0 ? "+" : ""}${((a.deltaWinRate || 0) * 100).toFixed(1)}%)</span></span>`
+                : `<span style="color:var(--ok);font-family:Consolas,monospace;font-weight:700;">+${Number(a.coef).toFixed(3)}</span>`}
+            </div>
+          `).join("")}
+        ` : ""}
+
+        ${badList.length ? `
+          <div class="sec"><span style="color:var(--bad);">慎选海克斯</span></div>
+          ${badList.map((a) => `
+            <div class="aug-row">
+              <div class="aug-left">
+                ${a.iconUrl ? `<img class="aug-ic" decoding="async" src="${a.iconUrl}" />` : hexSvg("#ff5c6c")}
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);">${esc(a.name)}</span>
+              </div>
+              ${a.source === "mayhem" && a.winRate != null
+                ? `<span style="color:var(--bad);font-family:Consolas,monospace;font-weight:700;white-space:nowrap;">${(a.winRate * 100).toFixed(1)}% (${((a.deltaWinRate || 0) * 100).toFixed(1)}%)</span>`
+                : `<span style="color:var(--bad);font-family:Consolas,monospace;font-weight:700;">${Number(a.coef).toFixed(3)}</span>`}
+            </div>
+          `).join("")}
+        ` : ""}
+
+        ${(st.myTeam?.length || st.theirTeam?.length) ? `
+          <div class="sec"><span>双方战力速览</span></div>
+          ${(st.alerts && st.alerts.length) ? `<div style="font-size:10.5px;color:#ff6b7b;background:rgba(232,64,87,0.12);border-left:2px solid var(--bad);padding:3px 6px;border-radius:4px;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">⚠ ${esc(st.alerts[0].text)}</div>` : ""}
+          <div class="teams-grid">
+            <div>
+              <div style="color:var(--blue);font-weight:700;margin-bottom:3px;">我方</div>
+              ${(st.myTeam || []).map((p) => teamRow(p, "var(--blue)")).join("")}
+            </div>
+            <div>
+              <div style="color:var(--red);font-weight:700;margin-bottom:3px;">对方</div>
+              ${(st.theirTeam || []).map((p) => teamRow(p, "var(--red)")).join("")}
+            </div>
+          </div>
+        ` : ""}
+      `;
+    }
+
+    async function tick() {
+      if (api()) {
+        try {
+          const st = await api().get_overlay_state();
+          if (st && st.ok) render(st);
+        } catch (_) {}
+      }
+      setTimeout(tick, 1200);
+    }
+    tick();
+  </script>
+</body>
+</html>
