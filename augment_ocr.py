@@ -66,12 +66,25 @@ GRAY_DARK_HI = 95
 NAME_TOP = 0.380
 NAME_BOT = 0.600
 NAME_PAD_X = 0.06           # 左右留白（占卡宽）
-# ---- 卡几何（2560×1440 实测，用于由暗块反推金边卡框）-----------------------
+# ---- 卡几何（2560×1440 / 1024×575 实测，固定 UI 模板）-----------------------
 # detect_offer 检测到的是卡片**暗色内块**的宽度，金边在外侧：
 #   金边卡宽 397px(0.15508W) vs 暗块宽 368px(0.1437W) → 比值 0.926
 DARK_TO_FRAME_W = 1.0 / 0.926          # 暗块宽 × 此值 = 金边卡宽
-CARD_TOP_Y = 0.1778                    # 金边卡顶（占画面高）
+CARD_TOP_Y = 0.1778                    # 金边卡顶（占参考高 ref_h）
+CARD_BOT_Y = 0.6480                    # 真实外框底边（占参考高 ref_h，用于槽位评分）
 CARD_H_PER_W = 1.752                   # 卡高 / 金边卡宽（698/397）
+TEMPLATE_PITCH_H = 0.3405              # 相邻卡中心距 / ref_h（3 卡与 4 卡完全一致）
+TEMPLATE_CARD_W_H = 0.2760             # 金边卡宽 / ref_h（1440p 下 397px）
+TEMPLATE_CARD_H_H = 0.4833             # 金边卡高 / ref_h（1440p 下 696px）
+
+# ---- 固定槽位门控阈值 -------------------------------------------------------
+SLOT_MIN_SCORE = 0.78
+SLOT_AVG_SCORE = 0.84
+SLOT_ANIM_STRONG = 0.85
+SLOT_ANIM_MIN = 0.55
+SLOT_ANIM_AVG = 0.78
+FOUR_CARD_MARGIN = 0.05
+MISS_STREAK_RESET = 5                  # 连续未检测到选卡界面的帧数阈值（~200ms 防闪断）
 
 # ---- 区分「海克斯三选一」和「属性锻造器」（74 张真机截图自检定稿）--------
 # 走过的三条弯路（全都验证过，别回头）：
@@ -231,101 +244,171 @@ def _to_gray_small(arr, target_w=640):
     return cv2.resize(g, (target_w, max(1, int(h * target_w / w))))
 
 
-def detect_offer(arr):
-    """判断当前帧是否三选一界面。返回 (ok, cards_norm, info)。
+def template_card_boxes(arr_shape, n_cards=3):
+    """按固定 UI 几何模板计算 3/4 张整卡的像素 bbox（不随游戏视角漂移）。"""
+    h, w = arr_shape[:2]
+    if w <= 0 or h <= 0 or n_cards <= 0:
+        return []
+    ref_h = min(float(h), float(w) * 9.0 / 16.0)
+    y_off = (float(h) - ref_h) * 0.5
+    bw = max(8, int(round(ref_h * TEMPLATE_CARD_W_H)))
+    bh = max(8, int(round(ref_h * TEMPLATE_CARD_H_H)))
+    pitch = ref_h * TEMPLATE_PITCH_H
+    y = int(round(y_off + ref_h * CARD_TOP_Y))
+    out = []
+    for i in range(n_cards):
+        cx = w * 0.5 + (i - (n_cards - 1) * 0.5) * pitch
+        x = int(round(cx - bw * 0.5))
+        out.append((x, y, bw, bh))
+    return out
 
-    cards_norm: [(cx_norm, w_norm), ...] 三条卡中心与宽度（相对画面宽），
-                失败时为空。
+
+def template_cards_norm(arr_shape, n_cards=3):
+    """返回与旧接口兼容的 [(cx_norm, cw_norm), ...]。"""
+    h, w = arr_shape[:2]
+    if w <= 0 or h <= 0:
+        return []
+    boxes = template_card_boxes(arr_shape, n_cards)
+    return [((x + bw * 0.5) / w, (bw / DARK_TO_FRAME_W) / w) for x, _y, bw, _bh in boxes]
+
+
+def _score_card_slot(sg, gx, gy, box, ref_h, y_off):
+    """评估单个固定槽位内是否存在海克斯选卡外框与暗底，返回 [0, 1] 分数。"""
+    import numpy as np
+
+    sh, sw = sg.shape[:2]
+    x, y, bw, bh = box
+    if x < 0 or x + bw > sw or y < 0 or y + int(bh * 0.96) > sh:
+        return 0.0
+
+    vy0 = max(0, y + int(bh * 0.08))
+    vy1 = min(sh, y + int(bh * 0.85))
+    tol_x = max(2, int(round(bw * 0.055)))
+    lx0, lx1 = max(0, x - tol_x), min(sw, x + tol_x + 1)
+    rx0, rx1 = max(0, x + bw - tol_x), min(sw, x + bw + tol_x + 1)
+    if vy1 <= vy0 or lx1 <= lx0 or rx1 <= rx0:
+        return 0.0
+
+    l_edge_row = gx[vy0:vy1, lx0:lx1].max(axis=1)
+    r_edge_row = gx[vy0:vy1, rx0:rx1].max(axis=1)
+    l_cont = float((l_edge_row > 22.0).mean())
+    r_cont = float((r_edge_row > 22.0).mean())
+
+    l_bright = float(np.median(sg[vy0:vy1, lx0:lx1].max(axis=1)))
+    r_bright = float(np.median(sg[vy0:vy1, rx0:rx1].max(axis=1)))
+
+    ix0 = x + int(bw * 0.14)
+    ix1 = x + int(bw * 0.86)
+    iy0 = y + int(bh * 0.12)
+    iy1 = y + int(bh * 0.85)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    interior = sg[iy0:iy1, ix0:ix1]
+    dark_frac = float((interior < GRAY_DARK_HI).mean())
+    inner_med = float(np.median(interior))
+
+    hx0 = x + int(bw * 0.12)
+    hx1 = x + int(bw * 0.88)
+    tol_y = max(2, int(round(bh * 0.035)))
+    ty = int(round(y_off + ref_h * CARD_TOP_Y))
+    by = int(round(y_off + ref_h * CARD_BOT_Y))
+    ty0, ty1 = max(0, ty - tol_y), min(sh, ty + tol_y + 1)
+    by0, by1 = max(0, by - tol_y), min(sh, by + tol_y + 1)
+    if hx1 <= hx0 or ty1 <= ty0 or by1 <= by0:
+        return 0.0
+    t_edge_col = gy[ty0:ty1, hx0:hx1].max(axis=0)
+    b_edge_col = gy[by0:by1, hx0:hx1].max(axis=0)
+    t_cont = float((t_edge_col > 22.0).mean())
+    b_cont = float((b_edge_col > 22.0).mean())
+
+    contrast_l = max(0.0, min(1.0, (l_bright - inner_med - 25.0) / 80.0))
+    contrast_r = max(0.0, min(1.0, (r_bright - inner_med - 25.0) / 80.0))
+
+    edge_score = 0.30 * l_cont + 0.30 * r_cont + 0.20 * t_cont + 0.20 * b_cont
+    dark_score = max(0.0, min(1.0, (dark_frac - 0.35) / 0.45))
+    contrast_score = 0.5 * (contrast_l + contrast_r)
+    return edge_score * 0.50 + dark_score * 0.25 + contrast_score * 0.25
+
+
+def _layout_passes(scores):
+    """判断一组槽位分数是否满足海克斯选卡界面要求（含单卡动画容错）。"""
+    if not scores:
+        return False
+    n = len(scores)
+    avg = sum(scores) / n
+    mn = min(scores)
+    if mn >= SLOT_MIN_SCORE and avg >= SLOT_AVG_SCORE:
+        return True
+    strong = sum(1 for s in scores if s >= SLOT_ANIM_STRONG)
+    return strong >= (n - 1) and mn >= SLOT_ANIM_MIN and avg >= SLOT_ANIM_AVG
+
+
+def detect_offer(arr):
+    """判断当前帧是否三选一/四选一界面。返回 (ok, cards_norm, info)。
+
+    通过固定 UI 模板槽位验证边框连续性与暗底对比度，位置与 3D 视角完全解耦。
     """
     import cv2
     import numpy as np
 
     h, w = arr.shape[:2]
-    small = _to_gray_small(arr, 640)
-    sw, sh = small.shape[1], small.shape[0]
-    y0, y1 = int(sh * CARD_BAND_TOP), int(sh * CARD_BAND_BOT)
-    sb = small[y0:y1]
+    if h < 32 or w < 32:
+        return False, [], {"reason": "too_small"}
 
-    # ① 竖直边缘
-    edges = cv2.Canny(sb, 60, 160)
-    colsum = (edges > 0).sum(axis=0)
-    vlines = int((colsum > sb.shape[0] * 0.45).sum())
-    if vlines < VERT_LINES_MIN:
-        return False, [], {"vertLines": vlines, "reason": "few_vertical_edges"}
+    ref_h_src = min(float(h), float(w) * 9.0 / 16.0)
+    scale = 360.0 / max(1.0, ref_h_src)
+    sw = max(16, int(round(w * scale)))
+    sh = max(16, int(round(h * scale)))
 
-    # ② 等宽暗块
-    _, bw = cv2.threshold(sb, GRAY_DARK_HI, 255, cv2.THRESH_BINARY_INV)
-    col = (bw > 0).sum(axis=0)
-    th = bw.shape[0] * 0.5
-    runs, run = [], None
-    for x, v in enumerate(col):
-        if v > th:
-            run = [x, x] if run is None else [run[0], x]
-        else:
-            if run and run[1] - run[0] > sw * 0.05:
-                runs.append(tuple(run))
-            run = None
-    if run and run[1] - run[0] > sw * 0.05:
-        runs.append(tuple(run))
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        g = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_BGR2GRAY)
+    elif arr.ndim == 3:
+        g = cv2.cvtColor(arr, cv2.COLOR_BGR2GRAY)
+    else:
+        g = arr
+    sg = cv2.resize(g, (sw, sh), interpolation=cv2.INTER_AREA)
+    gx = np.abs(cv2.Sobel(sg, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(sg, cv2.CV_32F, 0, 1, ksize=3))
 
-    cards = [r for r in runs if BLOCK_W_MIN <= (r[1] - r[0]) / sw <= BLOCK_W_MAX]
-    if len(cards) < DARK_BLOCKS_MIN:
-        return False, [], {"vertLines": vlines, "blocks": len(runs),
-                           "cards": len(cards), "reason": "not_enough_cards"}
+    ref_h = min(float(sh), float(sw) * 9.0 / 16.0)
+    y_off = (float(sh) - ref_h) * 0.5
 
-    # ③ 等距且居中的 3/4 卡挑选（排除左右侧暗色 HUD 误检，并补全被亮效遮挡的第 4 卡）
-    cards = sorted(cards)
-    if len(cards) > 4:
-        # 从候选暗块中挑出「间距最均匀 + 中心最靠近 0.50」的 4 张或 3 张连续组合
-        best_score = None
-        best_sub = cards[:4]
-        for k in (4, 3):
-            if len(cards) < k:
-                continue
-            for start in range(len(cards) - k + 1):
-                sub = cards[start:start + k]
-                cs = [((a + b) / 2) / sw for a, b in sub]
-                st = [cs[i + 1] - cs[i] for i in range(len(cs) - 1)]
-                spread = (max(st) - min(st)) / max(1e-6, max(st))
-                if spread > 0.35:
-                    continue
-                center_err = abs((sum(cs) / len(cs)) - 0.5)
-                sc = (k == 4, -center_err - spread * 0.5)
-                if best_score is None or sc > best_score:
-                    best_score = sc
-                    best_sub = sub
-        cards = best_sub
+    s3 = [_score_card_slot(sg, gx, gy, b, ref_h, y_off) for b in template_card_boxes((sh, sw), 3)]
+    s4 = [_score_card_slot(sg, gx, gy, b, ref_h, y_off) for b in template_card_boxes((sh, sw), 4)]
+    p3 = _layout_passes(s3)
+    p4 = _layout_passes(s4)
+    avg3 = sum(s3) / 3.0
+    avg4 = sum(s4) / 4.0
 
-    centers = [((a + b) / 2) / sw for a, b in cards]
-    widths = [(b - a) / sw for a, b in cards]
-    if len(centers) >= 3:
-        steps = [centers[i + 1] - centers[i] for i in range(len(centers) - 1)]
-        if steps and (max(steps) - min(steps)) > max(steps) * 0.35:
-            return False, [], {"reason": "uneven_spacing",
-                               "steps": [round(s, 4) for s in steps]}
-        # 若检测到 3 张等距卡但整体明显偏左或偏右（说明 4 选 1 漏检了最外侧 1 张），按对称步长补齐第 4 张
-        if len(centers) == 3 and steps:
-            mean_c = sum(centers) / 3.0
-            avg_step = sum(steps) / len(steps)
-            med_w = sorted(widths)[1]
-            if mean_c < 0.44 and centers[-1] + avg_step < 0.92:
-                centers.append(centers[-1] + avg_step)
-                widths.append(med_w)
-            elif mean_c > 0.56 and centers[0] - avg_step > 0.08:
-                centers.insert(0, centers[0] - avg_step)
-                widths.insert(0, med_w)
-    return True, list(zip(centers, widths)), {"vertLines": vlines, "cards": len(centers)}
+    if p4 and (not p3 or avg4 > avg3 + FOUR_CARD_MARGIN):
+        best_n, best_scores, other_avg = 4, s4, avg3
+    elif p3:
+        best_n, best_scores, other_avg = 3, s3, avg4
+    else:
+        return False, [], {
+            "reason": "no_card_template_match",
+            "s3": [round(v, 3) for v in s3],
+            "s4": [round(v, 3) for v in s4],
+        }
+
+    return True, template_cards_norm(arr.shape, best_n), {
+        "cards": best_n,
+        "minScore": round(min(best_scores), 3),
+        "avgScore": round(sum(best_scores) / best_n, 3),
+        "slotScores": [round(v, 3) for v in best_scores],
+        "otherAvg": round(other_avg, 3),
+    }
 
 
 def card_boxes(arr_shape, cards_norm):
-    """由卡中心/暗块宽度推算 3~4 张**整卡**的像素 bbox（支持乐队等 4 选 1 场景）。
-
-    取检测宽度的中位数（而非最大值），避免单卡背景地形干扰导致全部卡框水平漂移。
-    """
+    """由固定 UI 模板返回 3~4 张整卡的像素 bbox（支持 4 选 1 场景）。"""
+    if not cards_norm:
+        return []
+    n = len(cards_norm)
+    if n in (3, 4):
+        return template_card_boxes(arr_shape, n)
     h, w = arr_shape[:2]
     slice_cards = list(cards_norm[:4])
-    if not slice_cards:
-        return []
     raw_widths = sorted(min(w * 0.18, cw_n * w * DARK_TO_FRAME_W) for _cx, cw_n in slice_cards)
     frame_w = raw_widths[len(raw_widths) // 2]
     card_h = frame_w * CARD_H_PER_W
@@ -337,16 +420,9 @@ def card_boxes(arr_shape, cards_norm):
     return out
 
 
-def fallback_card_boxes(arr_shape):
-    """CV 定位失败时的兜底整卡框。与 fallback_name_boxes 共用同一套几何。"""
-    h, w = arr_shape[:2]
-    frame_w = (w * FALLBACK_NAME_W) / (1 - 2 * NAME_PAD_X)
-    card_h = frame_w * CARD_H_PER_W
-    out = []
-    for cx in FALLBACK_CARD_CENTERS_X:
-        out.append((int(cx * w - frame_w * 0.5), int(h * CARD_TOP_Y),
-                    max(8, int(frame_w)), max(8, int(card_h))))
-    return out
+def fallback_card_boxes(arr_shape, n_cards=3):
+    """CV 定位失败时的兜底整卡框。直接复用固定 UI 模板。"""
+    return template_card_boxes(arr_shape, n_cards)
 
 
 def card_fingerprints(gray, boxes):
@@ -356,9 +432,9 @@ def card_fingerprints(gray, boxes):
     fps = []
     for (x, y, bw, bh) in boxes:
         x0 = max(0, x + int(bw * 0.10))
-        y0 = max(0, y + int(bh * 0.16))
+        y0 = max(0, y + int(bh * 0.14))
         x1 = min(w, x + bw - int(bw * 0.10))
-        y1 = min(h, y + int(bh * 0.78))
+        y1 = min(h, y + int(bh * 0.64))
         if x1 - x0 < 16 or y1 - y0 < 32:
             fps.append(None)
             continue
@@ -394,20 +470,9 @@ def changed_cards(fps, prev_fps, thresh=CARD_FP_THRESH):
 
 
 def name_strip_boxes(arr_shape, cards_norm):
-    """由卡中心/暗块宽度推算三条名称条在整帧中的像素 bbox。
-
-    detect_offer 给的 cw_n 是**暗色内块**宽度，先换算成金边卡宽，
-    再用实测比例推卡高与名称条位置：
-      卡高 = 金边卡宽 × 1.752
-      名称条在卡内 y 0.455~0.510，左右各留 6%
-    """
-    h, w = arr_shape[:2]
+    """由整卡框推算 3~4 条名称条在整帧中的像素 bbox。"""
     boxes = []
-    for cx, cw_n in cards_norm[:3]:
-        frame_w = cw_n * w * DARK_TO_FRAME_W    # 金边卡宽（像素）
-        card_h = frame_w * CARD_H_PER_W
-        card_left = cx * w - frame_w * 0.5
-        card_top = h * CARD_TOP_Y
+    for card_left, card_top, frame_w, card_h in card_boxes(arr_shape, cards_norm):
         bx = card_left + frame_w * NAME_PAD_X
         by = card_top + card_h * NAME_TOP
         bw_ = frame_w * (1 - 2 * NAME_PAD_X)
@@ -416,24 +481,15 @@ def name_strip_boxes(arr_shape, cards_norm):
     return boxes
 
 
-def fallback_name_boxes(arr_shape):
-    """CV 定位失败时的兜底：用实测卡几何直接推名称条。
-
-    注意 v1 的坑：这里曾用 `h * (FALLBACK_TITLE_Y - 0.013)` 算 y，
-    把「卡中心 y」当成了「名称条顶 y」，2560×1440 下算出 672，
-    而实测名称条在 572 —— **偏了 100px**，兜底路径等于不可用。
-    正确做法与 name_strip_boxes 保持一致：卡顶 + 卡高 × NAME_TOP。
-    """
-    h, w = arr_shape[:2]
+def fallback_name_boxes(arr_shape, n_cards=3):
+    """CV 定位失败时的兜底：直接基于固定 UI 模板推名称条。"""
     boxes = []
-    frame_w = (w * FALLBACK_NAME_W) / (1 - 2 * NAME_PAD_X)
-    card_h = frame_w * CARD_H_PER_W
-    for cx in FALLBACK_CARD_CENTERS_X:
-        bx = cx * w - (w * FALLBACK_NAME_W) / 2
-        by = h * CARD_TOP_Y + card_h * NAME_TOP
-        bw_ = w * FALLBACK_NAME_W
+    for card_left, card_top, frame_w, card_h in template_card_boxes(arr_shape, n_cards):
+        bx = card_left + frame_w * NAME_PAD_X
+        by = card_top + card_h * NAME_TOP
+        bw_ = frame_w * (1 - 2 * NAME_PAD_X)
         bh_ = card_h * (NAME_BOT - NAME_TOP)
-        boxes.append((int(bx), int(by), int(bw_), max(6, int(bh_))))
+        boxes.append((int(bx), int(by), max(8, int(bw_)), max(6, int(bh_))))
     return boxes
 
 
@@ -890,11 +946,11 @@ class AugmentOCR:
         ok, cards, info = detect_offer(arr)
         if not ok:
             self._miss_streak += 1
-            if self._miss_streak >= 3:
-                self._card_fps = None          # 界面连续消失 3 帧 → 清空并隐藏叠加层
+            if self._miss_streak >= MISS_STREAK_RESET:
+                self._card_fps = None          # 界面连续消失 N 帧 → 清空并隐藏叠加层
                 self._card_names = {}
                 self._card_retries = {}
-                self._stable_cboxes = None
+                self._last_layout = None
                 self._set_state("scanning", info.get("reason", ""))
             return
         self._miss_streak = 0
@@ -905,29 +961,15 @@ class AugmentOCR:
             g = cv2.cvtColor(arr[:, :, :3], cv2.COLOR_BGR2GRAY)
         except Exception:
             g = None
-        raw_cboxes = (card_boxes(arr.shape, cards) if cards
-                      else fallback_card_boxes(arr.shape))
-        # 同一分辨率与同卡数下锁定已识别槽位（至少 2 张命中后才锁定，避免入场动画首帧锁偏）
-        cur_res = (int(arr.shape[1]), int(arr.shape[0]))
-        prev_boxes = getattr(self, "_stable_cboxes", None)
+        n_cards = len(cards) if cards else 3
+        cboxes = template_card_boxes(arr.shape, n_cards)
+        layout_key = (int(arr.shape[1]), int(arr.shape[0]), len(cboxes))
+        if getattr(self, "_last_layout", None) != layout_key:
+            self._card_fps = None
+            self._card_names = {}
+            self._card_retries = {}
+            self._last_layout = layout_key
         prev_names = dict(self._card_names or {})
-        matched_cnt = sum(1 for v in prev_names.values() if v.get("matched"))
-        if prev_boxes and getattr(self, "_stable_res", None) == cur_res and len(prev_boxes) == len(raw_cboxes):
-            if matched_cnt >= 2:
-                cboxes = prev_boxes
-            else:
-                stabilized = []
-                for pb, nb in zip(prev_boxes, raw_cboxes):
-                    if (abs(nb[0] - pb[0]) < 14 and abs(nb[1] - pb[1]) < 14
-                            and abs(nb[2] - pb[2]) < 18 and abs(nb[3] - pb[3]) < 18):
-                        stabilized.append(pb)
-                    else:
-                        stabilized.append(nb)
-                cboxes = stabilized
-        else:
-            cboxes = raw_cboxes
-        self._stable_cboxes = list(cboxes)
-        self._stable_res = cur_res
 
         fps = card_fingerprints(g, cboxes) if g is not None else [None] * len(cboxes)
         changed, worst = changed_cards(fps, self._card_fps)

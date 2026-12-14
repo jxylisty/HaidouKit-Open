@@ -553,6 +553,25 @@ class _Layer(threading.Thread):
             self.join(timeout=1.0)
 
 
+def compute_badge_rect(card_box=None, name_box=None, origin=(0, 0), scale=1.0):
+    """把卡内物理像素框换算为叠加层逻辑坐标；origin 为 ClientToScreen 逻辑原点。"""
+    ox, oy = origin or (0, 0)
+    if card_box is not None:
+        cbx, cby, cbw, cbh = card_box
+        pad_x = int(cbw * 0.05)
+        local_phys = (
+            int(cbx + pad_x),
+            int(cby + int(cbh * 0.785)),
+            max(120, int(cbw - 2 * pad_x)),
+            max(64, int(cbh * 0.160)),
+        )
+    else:
+        x, y, w, h = name_box
+        local_phys = (int(x), int(y + h + 6), max(120, int(w)), 72)
+    lx, ly, lw, lh = phys_to_logical(local_phys, scale)
+    return (int(ox) + lx, int(oy) + ly, lw, lh)
+
+
 class AugmentBar:
     """三卡原生悬浮推荐控制器：直接贴合在每张卡的底部暗色留白内。"""
 
@@ -624,26 +643,13 @@ class AugmentBar:
 
         s = self._dpi()
         for i in range(need):
-            if use_cboxes:
-                cbx, cby, cbw, cbh = card_boxes[i]
-                pad_x = int(cbw * 0.05)
-                phys_rect = (
-                    int(ox + cbx + pad_x),
-                    int(oy + cby + int(cbh * 0.785)),
-                    max(120, int(cbw - 2 * pad_x)),
-                    max(64, int(cbh * 0.160)),
-                )
-            else:
-                x, y, w, h = boxes[i]
-                phys_rect = (int(ox + x), int(oy + y + h + 6), max(120, int(w)), 72)
-
-            target_rect = phys_to_logical(phys_rect, s)
-            old_rect = layers[i].rect
-            if (not old_rect or old_rect[2] <= 20
-                    or abs(target_rect[0] - old_rect[0]) >= 10
-                    or abs(target_rect[1] - old_rect[1]) >= 10
-                    or abs(target_rect[2] - old_rect[2]) >= 14
-                    or abs(target_rect[3] - old_rect[3]) >= 14):
+            target_rect = compute_badge_rect(
+                card_box=card_boxes[i] if use_cboxes else None,
+                name_box=None if use_cboxes else boxes[i],
+                origin=(ox, oy),
+                scale=s,
+            )
+            if target_rect != layers[i].rect:
                 layers[i].move(target_rect)
 
         for i in range(need):

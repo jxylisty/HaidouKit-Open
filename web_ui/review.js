@@ -1019,7 +1019,7 @@ function renderEloBody(data) {
         <h3 class="card-title">单局表现分差值（vs 队友均值）</h3>
         <span class="analysis-note">基于本地战绩计算 · 正值代表超出同队平均表现</span>
       </div>
-      ${validPerfCount ? renderEloChart(series, true) : '<div class="analysis-empty">当前窗口暂无完整队伍表现数据</div>'}
+      ${validPerfCount ? renderEloChart(series, true, { avgDiff: metrics.avgPerfDelta }) : '<div class="analysis-empty">当前窗口暂无完整队伍表现数据</div>'}
       <div class="elo-diff-legend">
         <span><i style="background:var(--blue)"></i>高于队友均值</span>
         <span><i style="background:var(--red)"></i>低于队友均值</span>
@@ -1040,7 +1040,7 @@ function renderEloBody(data) {
     </div>`;
 }
 
-function renderEloChart(series, isDiff = false) {
+function renderEloChart(series, isDiff = false, opts = {}) {
   const plotSeries = isDiff
     ? series.filter((s) => s.perfDelta != null)
     : series;
@@ -1063,6 +1063,10 @@ function renderEloChart(series, isDiff = false) {
   const axis = [limit, isDiff ? 0 : 50, min].map((value) => `
     <line x1="${left}" y1="${y(value)}" x2="${width - right}" y2="${y(value)}" class="${isDiff && value === 0 ? "elo-diff-zero" : "analysis-chart-grid"}"/>
     <text x="${left - 7}" y="${y(value) + 4}" text-anchor="end">${isDiff ? value : `${value}%`}</text>`).join("");
+
+  const avgLine = isDiff && Number.isFinite(opts.avgDiff) ? `
+    <line x1="${left}" y1="${y(opts.avgDiff).toFixed(1)}" x2="${width - right}" y2="${y(opts.avgDiff).toFixed(1)}" class="elo-diff-avg-line"/>
+    <text x="${width - right - 2}" y="${(y(opts.avgDiff) - 4).toFixed(1)}" text-anchor="end" class="elo-diff-avg-txt">均值 ${analysisSigned(opts.avgDiff)}</text>` : "";
 
   const points = isDiff ? "" : `<polyline class="analysis-chart-line" points="${plotSeries.map((s, i) =>
     `${x(i)},${y(s.rollingWinRate)}`).join(" ")}" />`;
@@ -1093,7 +1097,7 @@ function renderEloChart(series, isDiff = false) {
 
   return `<div class="elo-chart-wrap">
     <svg class="analysis-chart" viewBox="0 0 ${width} ${height}" ${needScroll ? `style="min-width:${width}px"` : ""} aria-label="${isDiff ? "表现分差值柱状图" : "滚动胜率折线图"}">
-      ${axis}${points}${marks}${labels}
+      ${axis}${avgLine}${points}${marks}${labels}
     </svg></div>`;
 }
 

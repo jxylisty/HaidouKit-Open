@@ -164,6 +164,27 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function uiIcon(name, size = 13) {
+  const s = Number(size) || 13;
+  const paths = {
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+    warn: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/>',
+    crown: '<path d="M3 18h18l-1.5-10-4.5 4-3-6-3 6-4.5-4z"/><line x1="4" y1="21" x2="20" y2="21"/>',
+    gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8"/><path d="M12 8c-1.5-3-5-3-5-.5S10 8 12 8Zm0 0c1.5-3 5-3 5-.5S14 8 12 8Z"/>',
+    flame: '<path d="M12 2c.5 3.5-3 5.2-3 8.5a3 3 0 0 0 6 0c0-1.2-.5-2.3-1-3.2 2.4 1.3 4 3.7 4 6.2a6 6 0 1 1-12 0c0-3.8 2.8-6.8 6-11.5z"/>',
+    snow: '<line x1="12" y1="2" x2="12" y2="22"/><line x1="3.34" y1="7" x2="20.66" y2="17"/><line x1="20.66" y1="7" x2="3.34" y2="17"/>',
+    bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
+    star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+    bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="14" r="1" fill="currentColor" stroke="none"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  };
+  const body = paths[name];
+  if (!body) return "";
+  return `<svg class="ui-ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+
 function fmtMatchTime(ts) {
   const n = Number(ts || 0);
   if (!n) return { short: "", full: "" };
@@ -317,9 +338,9 @@ function showToast(msg) {
   const t = document.getElementById("toast");
   if (!t) return;
   t.textContent = msg;
-  t.style.display = "block";
+  t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.style.display = "none"; }, 2600);
+  toastTimer = setTimeout(() => { t.classList.remove("show"); }, 2600);
 }
 
 /* ================================================================ 物理微粒引擎 */
@@ -334,6 +355,8 @@ class FxEngine {
     this.my = -9999;
     this.raf = null;
     this.lastT = performance.now();
+    this._lastDraw = 0;
+    this._reducedMotion = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     this.init();
   }
 
@@ -355,7 +378,7 @@ class FxEngine {
         r: 1.2 + Math.random() * 2.2,
         phase: Math.random() * Math.PI * 2,
         col: cols[i % cols.length],
-        alpha: 0.25 + Math.random() * 0.45,
+        alpha: 0.30 + Math.random() * 0.45,
       });
     }
 
@@ -365,7 +388,7 @@ class FxEngine {
     }, { passive: true });
     window.addEventListener("mouseleave", () => { this.mx = -9999; this.my = -9999; });
     window.addEventListener("mousedown", (e) => {
-      if (!state.fxEnabled) return;
+      if (!state.fxEnabled || this._reducedMotion) return;
       this.ripples.push({ x: e.clientX, y: e.clientY, r: 4, life: 1 });
       for (let i = 0; i < 6; i++) {
         const ang = (i / 6) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
@@ -378,7 +401,7 @@ class FxEngine {
       }
     });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden && state.fxEnabled && !this.raf) {
+      if (!document.hidden && state.fxEnabled && !this._reducedMotion && !this.raf) {
         this.lastT = performance.now();
         this.loop();
       }
@@ -388,7 +411,7 @@ class FxEngine {
 
   loop() {
     this.raf = null;
-    if (!state.fxEnabled || document.hidden) {
+    if (!state.fxEnabled || this._reducedMotion || document.hidden) {
       if (this.canvas) this.canvas.style.display = "none";
       this.ctx.clearRect(0, 0, this.w, this.h);
       return;
@@ -397,6 +420,12 @@ class FxEngine {
       this.canvas.style.display = "";
     }
     const now = performance.now();
+    const isBurst = this.ripples.length > 0 || this.sparks.length > 0;
+    if (!isBurst && now - this._lastDraw < 32) {
+      this.raf = requestAnimationFrame(() => this.loop());
+      return;
+    }
+    this._lastDraw = now;
     const dt = Math.min(0.033, Math.max(0.008, (now - this.lastT) / 1000));
     this.lastT = now;
     const t = now / 1000;
@@ -643,7 +672,15 @@ function switchTab(tab) {
     b.classList.toggle("active", b.dataset.tab === state.tab);
   });
   renderTab();
-  if (state.tab !== previousTab) document.getElementById("main-area").scrollTop = 0;
+  if (state.tab !== previousTab) {
+    const main = document.getElementById("main-area");
+    if (main) {
+      main.scrollTop = 0;
+      main.classList.remove("tab-enter");
+      void main.offsetWidth;
+      main.classList.add("tab-enter");
+    }
+  }
 }
 
 function renderTab() {
@@ -709,7 +746,7 @@ function renderMatchSummaryBar(m) {
             return `<span class="pill" style="padding:2px 8px;font-size:11.5px;">${names[item.mode] || item.mode} <strong class="mono" style="color:${col};">${item.adjusted.toFixed(1)}%</strong></span>`;
           }).join("")}
           ${factorsHtml}
-          <button class="btn" style="height:26px;padding:0 8px;font-size:12px;" title="重新测算胜率" onclick="doPredictCurrent()">↻</button>
+          <button class="btn btn-xs" title="重新测算胜率" onclick="doPredictCurrent()">${uiIcon("refresh", 13)}</button>
         </div>
       </div>
     `;
@@ -736,7 +773,7 @@ function renderMatchAlertsBar(m) {
     <div class="card intel-alert-bar">
       ${enemy.length ? `
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="color:var(--red);font-weight:800;">⚠ 敌方预警</span>
+          <span style="color:var(--red);font-weight:800;display:inline-flex;align-items:center;gap:5px;">${uiIcon("warn", 13)}敌方预警</span>
           ${enemy.map((a) => `<span class="mini-tag ${a.level === "danger" ? "danger" : "warn"}">${esc(a.text)}</span>`).join("")}
         </div>
       ` : ""}
@@ -763,43 +800,59 @@ function _renderBalancePills(bb, compact = true) {
 
 function _renderPlayerCard(r, sideKey, idx) {
   const badges = [];
-  if (r.isMe && r.achieveBadge) badges.push(`<span class="mini-tag warn" title="${esc(r.achieveBadge.tip)}">${esc(r.achieveBadge.text)}</span>`);
-  if (r.tag) badges.push(`<span class="mini-tag">${esc(r.tag)}</span>`);
-  if (r.seen >= 1) badges.push(`<span class="mini-tag cyan">第${r.seen + 1}次</span>`);
+  const pushBadge = (prio, html, tipText = "") => badges.push({ prio, html, tipText });
+  if (r.isMe && r.achieveBadge) {
+    pushBadge(2, `<span class="mini-tag warn" title="${esc(r.achieveBadge.tip)}">${esc(r.achieveBadge.text)}</span>`, r.achieveBadge.text);
+  }
+  if (r.tag) pushBadge(2, `<span class="mini-tag">${esc(r.tag)}</span>`, r.tag);
+  if (r.seen >= 1) pushBadge(2, `<span class="mini-tag cyan">第${r.seen + 1}次</span>`, `第${r.seen + 1}次遇到`);
   if (r.premade) {
     let pmCls = `pm-c${r.premadeColorIdx || 0}`;
+    let pmIcon = "";
     let pmTxt = r.premade;
+    let pmPrio = 2;
     const tips = [];
     if (r.premadeEmperorTeam) {
       pmCls = "danger";
-      pmTxt = `👑${r.premade}·皇帝车`;
+      pmIcon = uiIcon("crown", 11);
+      pmTxt = `${r.premade}·皇帝车`;
+      pmPrio = 1;
       if (r.premadeEmperorTeam.detail) tips.push(r.premadeEmperorTeam.detail);
     } else if (r.premadeDamageTeam) {
       pmCls = "danger";
-      pmTxt = `🧧${r.premade}·红包车`;
+      pmIcon = uiIcon("gift", 11);
+      pmTxt = `${r.premade}·红包车`;
+      pmPrio = 1;
       if (r.premadeDamageTeam.detail) tips.push(r.premadeDamageTeam.detail);
     } else if (r.premadeWinRateTeam) {
       pmCls = "danger";
-      pmTxt = r.premadeTeamWinRate != null ? `🔥${r.premade} ${r.premadeTeamWinRate}%` : `🔥${r.premade}`;
+      pmIcon = uiIcon("flame", 11);
+      pmTxt = r.premadeTeamWinRate != null ? `${r.premade} ${r.premadeTeamWinRate}%` : `${r.premade}`;
+      pmPrio = 1;
     }
     if (r.premadeMates && r.premadeMates.length) tips.push(`同队：${r.premadeMates.join("、")}`);
-    badges.push(`<span class="mini-tag ${pmCls}" title="${esc(tips.join(" | "))}">${esc(pmTxt)}</span>`);
+    pushBadge(pmPrio, `<span class="mini-tag ${pmCls}" title="${esc(tips.join(" | "))}">${pmIcon}${esc(pmTxt)}</span>`, pmTxt);
   }
   const it = r.intel || null;
   if (it) {
     if (it.isEmperor) {
-      badges.push(`<span class="mini-tag danger" title="疑似皇帝局核心收割位">👑皇帝</span>`);
+      pushBadge(1, `<span class="mini-tag danger" title="疑似皇帝局核心收割位">${uiIcon("crown", 11)}皇帝</span>`, "皇帝");
     }
     if (it.flashSwap) {
-      const fsPrefix = it.isSuspectBooster ? "⚡疑似代练·" : "⚡";
-      badges.push(`<span class="mini-tag danger" title="${esc(it.flashSwap.detail || "")}">${fsPrefix}${esc(it.flashSwap.label)}</span>`);
+      const fsPrefix = it.isSuspectBooster ? "疑似代练·" : "";
+      pushBadge(1, `<span class="mini-tag danger" title="${esc(it.flashSwap.detail || "")}">${uiIcon("bolt", 11)}${fsPrefix}${esc(it.flashSwap.label)}</span>`, `${fsPrefix}${it.flashSwap.label}`);
     }
     if ((it.streak || 0) >= 4) {
-      badges.push(`<span class="mini-tag ${sideKey === "their" ? "danger" : "ok"}">${it.streak}连胜</span>`);
+      pushBadge(2, `<span class="mini-tag ${sideKey === "their" ? "danger" : "ok"}">${it.streak}连胜</span>`, `${it.streak}连胜`);
     } else if ((it.streak || 0) <= -4) {
-      badges.push(`<span class="mini-tag mute">${Math.abs(it.streak)}连败</span>`);
+      pushBadge(2, `<span class="mini-tag mute">${Math.abs(it.streak)}连败</span>`, `${Math.abs(it.streak)}连败`);
     }
   }
+  badges.sort((a, b) => a.prio - b.prio);
+  const visibleBadges = badges.slice(0, 3);
+  const hiddenTips = badges.slice(3).map((b) => b.tipText).filter(Boolean);
+  const badgeHtml = visibleBadges.map((b) => b.html).join("")
+    + (hiddenTips.length ? `<span class="mini-tag mute" title="${esc(hiddenTips.join(" · "))}">+${hiddenTips.length}</span>` : "");
   const recentTxt = (it && it.games >= 3) ? `近${it.games}局 ${it.winRate}% · KDA ${it.kda}` : "";
 
   const cardTip = r.isMe
@@ -822,7 +875,7 @@ function _renderPlayerCard(r, sideKey, idx) {
           ${recentTxt ? `<span class="mono" style="color:${it.winRate >= 65 ? "var(--warn)" : "var(--dim)"};">${esc(recentTxt)}</span>` : `<span class="mono">选取 ${r.pickRate != null ? `${r.pickRate.toFixed(1)}%` : "—"}</span>`}
           ${r.damageType ? `<span>${esc(r.damageType)}</span>` : ""}
           ${_renderBalancePills(r.balanceBuffs, true)}
-          ${badges.length ? `<span class="pc-badges">${badges.join("")}</span>` : ""}
+          ${badgeHtml ? `<span class="pc-badges">${badgeHtml}</span>` : ""}
         </div>
       </div>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
@@ -854,9 +907,9 @@ function renderMatch(box) {
         <span class="page-sub">${m ? `${esc(m.queueName)} · ${esc(m.phase)}${m.verdict ? ` · ${esc(m.verdict)}` : ""}` : "读取客户端当前选人或对局"}</span>
       </div>
       <div class="toolbar">
-        <button class="btn btn-gold" style="height:32px;padding:0 13px;font-size:13px;" onclick="doPredictCurrent()">测算 5v5 胜率</button>
+        <button class="btn btn-sm btn-gold" style="font-size:13px;" onclick="doPredictCurrent()">测算 5v5 胜率</button>
         <div class="dd-wrap">
-          <button class="btn" style="height:32px;padding:0 11px;font-size:13px;" onclick="toggleMatchDropdown('dd-broadcast', event)">播报 ▾</button>
+          <button class="btn btn-sm" style="font-size:13px;" onclick="toggleMatchDropdown('dd-broadcast', event)">播报 ▾</button>
           <div id="dd-broadcast" class="dd-menu" onclick="event.stopPropagation()">
             ${m ? `<button class="dd-item" onclick="closeAllDropdowns();broadcastTeamBrief()"><span>一键发送队伍速报</span><span style="color:var(--cyan);font-size:11px;">聊天室</span></button><div class="dd-sep"></div>` : ""}
             <div style="padding:3px 10px;font-size:11px;color:var(--mute);">当前单人模板：</div>
@@ -867,12 +920,12 @@ function renderMatch(box) {
               </button>
             `).join("") : `<div style="padding:4px 10px;font-size:12px;color:var(--dim);">加载模板中…</div>`}
             <div class="dd-sep"></div>
-            <button class="dd-item" onclick="closeAllDropdowns();openTemplateModal()"><span>管理播报模板…</span><span style="color:var(--gold);">✎</span></button>
+            <button class="dd-item" onclick="closeAllDropdowns();openTemplateModal()"><span>管理播报模板…</span><span style="color:var(--gold);display:inline-flex;">${uiIcon("edit", 13)}</span></button>
           </div>
         </div>
-        <button class="btn" style="height:32px;width:32px;padding:0;" title="${state.matchReadPending ? "正在读取对局" : "立即刷新对局"}" onclick="doDetectMatch()" ${state.matchReadPending ? "disabled" : ""}>${state.matchReadPending ? "…" : "↻"}</button>
+        <button class="btn btn-icon" title="${state.matchReadPending ? "正在读取对局" : "立即刷新对局"}" onclick="doDetectMatch()" ${state.matchReadPending ? "disabled" : ""}>${state.matchReadPending ? "…" : uiIcon("refresh", 14)}</button>
         <div class="dd-wrap">
-          <button class="btn" style="height:32px;width:32px;padding:0;" title="更多操作" onclick="toggleMatchDropdown('dd-match-more', event)">⋯</button>
+          <button class="btn btn-icon" title="更多操作" onclick="toggleMatchDropdown('dd-match-more', event)">${uiIcon("more", 15)}</button>
           <div id="dd-match-more" class="dd-menu" onclick="event.stopPropagation()">
             <button class="dd-item" onclick="closeAllDropdowns();openEncountersModal()"><span>最近遇到</span></button>
             <button class="dd-item" onclick="closeAllDropdowns();doPredictCurrent()"><span>测算 5v5 胜率</span></button>
@@ -905,7 +958,7 @@ function renderMatch(box) {
     ` : `
       <div class="card" style="padding:52px 20px;text-align:center;">
         <div style="font-size:18px;font-weight:700;color:var(--gold-bright);margin-bottom:8px;">等待海克斯对局接入</div>
-        <div style="color:var(--dim);margin-bottom:18px;">进入大乱斗选人或对局后，软件会自动检测并载入双方阵容、英雄数据与历史相遇标记；也可点击右上角「↻」立即刷新。</div>
+        <div style="color:var(--dim);margin-bottom:18px;">进入大乱斗选人或对局后，软件会自动检测并载入双方阵容、英雄数据与历史相遇标记；也可点击右上角刷新按钮立即读取。</div>
         <button class="btn btn-accent" onclick="doDetectMatch()" ${state.matchReadPending ? "disabled" : ""}>${state.matchReadPending ? "正在读取对局…" : "立即读取对局"}</button>
       </div>
     `}
@@ -1048,7 +1101,7 @@ async function renderAuto(box, seq) {
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:1fr 1.25fr;gap:14px;align-items:start;">
+    <div class="auto-layout">
       <div class="card">
         <div class="auto-group-title">选人阶段</div>
         ${renderSwitchItem("bench_swap", "备战席自动换英雄", "目标英雄出现在备战席时立即交换（大乱斗）", benchSub)}
@@ -1605,7 +1658,7 @@ async function renderQuery(box, seq) {
     <div class="player-tabs history-player-tabs">
       ${state.historyTabs.map((t) => `
         <div class="player-tab ${t.puuid === activePu ? "active" : ""}" onclick="switchHistoryTab('${esc(t.puuid)}')">
-          <span>${t.isSelf ? "★ " : ""}${esc(t.label)}</span>
+          <span style="display:inline-flex;align-items:center;gap:4px;">${t.isSelf ? uiIcon("star", 12) : ""}${esc(t.label)}</span>
           ${!t.isSelf ? `<span class="pt-close" onclick="closeHistoryTab('${esc(t.puuid)}', event)">×</span>` : ""}
         </div>
       `).join("")}
@@ -1791,7 +1844,7 @@ function renderHistoryProfileHtml(prof) {
   const sc = prof.score;
   const rk = s.ranked || {};
   const regTxt = s.regionLabel || state.regionLabel || state.region;
-  const streakTxt = sum.streak >= 2 ? `🔥 ${sum.streak} 连胜` : sum.streak <= -2 ? `❄️ ${Math.abs(sum.streak)} 连败` : "";
+  const streakTxt = sum.streak >= 2 ? `${uiIcon("flame", 12)} ${sum.streak} 连胜` : sum.streak <= -2 ? `${uiIcon("snow", 12)} ${Math.abs(sum.streak)} 连败` : "";
 
   const allMatches = prof.matches || [];
   const qCounts = { all: allMatches.length, hex_aram: 0, arena: 0, aram: 0, solo: 0, flex: 0, normal5v5: 0, urf: 0, other: 0 };
@@ -2266,10 +2319,10 @@ async function syncAchievementWall() {
   const r = await api().get_achievement_wall(state.achMode, true);
   if (r && r.ok) {
     state.achData[state.achMode] = r;
-    toast(r.summary && r.summary.lcuOnline ? "已从客户端同步最新成就进度" : "客户端未在线，已使用本地缓存");
+    showToast(r.summary && r.summary.lcuOnline ? "已从客户端同步最新成就进度" : "客户端未在线，已使用本地缓存");
     renderTab();
   } else {
-    toast((r && r.error) || "同步失败", true);
+    showToast((r && r.error) || "同步失败");
   }
 }
 
@@ -2653,7 +2706,7 @@ function renderDrawerPlayerHistoryBody(r, prof, syncing) {
   const displayTag = s.tagLine || (r && r.tagLine) || "";
   const regTxt = s.regionLabel || state.regionLabel || state.region;
   const avatarUrl = s.iconUrl || (r && r.summonerIconUrl) || (r && r.iconUrl) || "";
-  const streakTxt = sum.streak >= 2 ? `🔥 ${sum.streak} 连胜` : sum.streak <= -2 ? `❄️ ${Math.abs(sum.streak)} 连败` : "";
+  const streakTxt = sum.streak >= 2 ? `${uiIcon("flame", 12)} ${sum.streak} 连胜` : sum.streak <= -2 ? `${uiIcon("snow", 12)} ${Math.abs(sum.streak)} 连败` : "";
 
   const scoreVal = (sc && sc.score) ? sc.score : (r && r.score ? r.score : null);
   const scoreColor = (sc && sc.tierColor) ? sc.tierColor : ((r && r.tierColor) || "var(--mute)");
@@ -3564,7 +3617,7 @@ async function renderSettings(box, seq) {
       <!-- 5. 客户端外观与在线状态 (LCU) -->
       <div class="card" style="grid-column:1 / -1;">
         <h3 class="card-title">客户端外观与在线状态（LCU）</h3>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start;">
+        <div class="settings-lcu-grid">
           <div style="display:flex;flex-direction:column;gap:8px;">
             <div style="font-size:12.5px;color:var(--dim);">个人主页背景皮肤（任意皮肤原画，无需拥有）</div>
             <div style="display:flex;gap:8px;">
@@ -3733,7 +3786,7 @@ function renderLobbyLiveHtml(st) {
 
   const renderMemberChip = (m, allowDel) => `
     <span class="lobby-member-chip ${m.isBot ? "bot" : ""}">
-      <span>${m.isLeader ? "👑 " : ""}${m.isBot ? "🤖 " : ""}${esc(m.summonerName || m.summonerInternalName || "玩家")}</span>
+      <span style="display:inline-flex;align-items:center;gap:4px;">${m.isLeader ? uiIcon("crown", 12) : ""}${m.isBot ? uiIcon("bot", 12) : ""}${esc(m.summonerName || m.summonerInternalName || "玩家")}</span>
       ${allowDel && m.isBot && m.summonerInternalName ? `<button class="chip-del" title="移除人机" onclick="removeBotFromLobby('${esc(m.summonerInternalName)}')">×</button>` : ""}
     </span>
   `;

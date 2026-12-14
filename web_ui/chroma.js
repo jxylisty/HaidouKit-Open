@@ -13,6 +13,17 @@ const CHROMA_COLOR_FILTERS = [
 
 const CHROMA_PAGE_SIZE = 24;
 
+function _chromaIcon(name, size = 14) {
+  const s = Number(size) || 14;
+  if (name === "bolt") {
+    return `<svg class="ui-ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+  }
+  if (name === "palette") {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>`;
+  }
+  return "";
+}
+
 const chromaState = {
   data: null,
   loading: false,
@@ -290,7 +301,7 @@ function renderChromaStore(box, seq) {
             <button class="seg-pill ${chromaState.subTab === "chromas" ? "active" : ""}" onclick="setChromaSubTab('chromas')">精粹炫彩</button>
             <button class="seg-pill ${chromaState.subTab === "loot" ? "active" : ""}" onclick="setChromaSubTab('loot')">碎片联动 (${lootCount})</button>
           </div>
-          <button class="btn ${chromaState.strategyOpen ? "btn-accent" : ""}" onclick="toggleChromaStrategy()">⚡ 智能选货</button>
+          <button class="btn ${chromaState.strategyOpen ? "btn-accent" : ""}" onclick="toggleChromaStrategy()">${_chromaIcon("bolt", 13)}<span>智能选货</span></button>
           <button class="btn" onclick="openChromaHistory()">购买记录</button>
           <button class="btn" onclick="loadChromaStore(true)" ${(chromaState.loading || chromaState.job?.running) ? "disabled" : ""}>${chromaState.loading ? "刷新中…" : "刷新目录"}</button>
         </div>
@@ -705,9 +716,9 @@ function _renderCartPanelHtml() {
         <span class="pill">0 件</span>
       </div>
       <div class="chroma-cart-empty">
-        <div style="font-size:26px;opacity:0.65;">🎨</div>
+        <div class="chroma-empty-ic">${_chromaIcon("palette", 24)}</div>
         <div>悬停卡片色块查看 3D 模型</div>
-        <div class="mute">点击高亮色块加入清单，或使用上方「⚡ 智能选货」一键按熟练度挑选</div>
+        <div class="mute">点击高亮色块加入清单，或使用上方「智能选货」一键按熟练度挑选</div>
       </div>`;
   }
 
