@@ -263,6 +263,31 @@ body.is-maximized .win-resizer { display: none; }
   box-shadow: 0 6px 18px rgba(200, 170, 110, 0.36);
 }
 
+.tb-star-btn {
+  gap: 5px;
+  background: linear-gradient(135deg, rgba(15, 35, 62, 0.92), rgba(7, 20, 38, 0.96));
+  border-color: rgba(200, 170, 110, 0.38);
+  color: var(--gold-bright);
+  box-shadow: inset 0 1px 0 rgba(240, 230, 210, 0.06);
+}
+.tb-star-btn .tb-star-gh-ico {
+  width: 14px;
+  height: 14px;
+  color: var(--gold);
+  transition: color 0.18s ease, filter 0.18s ease;
+}
+.tb-star-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, rgba(22, 52, 84, 0.96), rgba(10, 31, 56, 0.98));
+  border-color: rgba(200, 170, 110, 0.78);
+  color: #fff6e0;
+  box-shadow: 0 0 12px rgba(200, 170, 110, 0.22), 0 0 8px rgba(11, 198, 227, 0.14);
+}
+.tb-star-btn:hover:not(:disabled) .tb-star-gh-ico {
+  color: var(--gold-bright);
+  filter: drop-shadow(0 0 4px rgba(200, 170, 110, 0.45));
+}
+
 /* App Body & Left Side Rail */
 .app-body {
   flex: 1;

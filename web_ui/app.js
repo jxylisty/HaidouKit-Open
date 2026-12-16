@@ -34,6 +34,15 @@ async function winToggleMax() {
 function winClose() {
   try { api().win_close().catch(() => {}); } catch (_) {}
 }
+const GITHUB_REPO_URL = "https://github.com/jxylisty/haidoukit-open";
+function openGithubRepo() {
+  try {
+    const win = window.open(GITHUB_REPO_URL, "_blank", "noopener,noreferrer");
+    if (win) win.opener = null;
+  } catch (_) {
+    window.open(GITHUB_REPO_URL, "_blank");
+  }
+}
 
 const state = {
   tab: "match",
