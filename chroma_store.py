@@ -24,9 +24,10 @@ from urllib.parse import quote
 import urllib.request
 
 import automation
+import paths
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-STATE_DIR = os.path.join(HERE, "state")
+HERE = paths.APP_ROOT
+STATE_DIR = paths.STATE_DIR
 PURCHASE_LOG_PATH = os.path.join(STATE_DIR, "chroma_purchases.jsonl")
 
 _ASSET_MAX_ENTRIES = 260

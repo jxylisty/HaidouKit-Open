@@ -19,6 +19,8 @@ players.json
 encounters.json
 scout_cache.json
 state/
+exports/
+output/
 
 # Downloaded public assets (only commit app icon)
 assets/*

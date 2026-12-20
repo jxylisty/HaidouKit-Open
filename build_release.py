@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "v1.0.0"
+VERSION = "v1.0.1"
 APP_NAME = "HaidouKit-Open"
 DIST_DIR = os.path.join(ROOT, "dist", APP_NAME)
 ZIP_PATH = os.path.join(ROOT, f"{APP_NAME}-{VERSION}-win64.zip")

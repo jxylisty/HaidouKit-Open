@@ -48,6 +48,8 @@ import matchup as MU
 import mood_hud as MH
 import paths as _paths
 import players
+import recap_engine
+import updater as UPD
 
 HERE = _paths.APP_ROOT
 WEB_DIR = _paths.WEB_DIR
@@ -733,6 +735,23 @@ class _AssetHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if raw == "/__remote_asset":
+            qs = parse_qs(urlsplit(self.path).query)
+            remote_url = (qs.get("url") or [""])[0]
+            if not recap_engine.is_allowed_remote_asset_url(remote_url):
+                self.send_error(400)
+                return
+            data, mime = recap_engine.fetch_remote_asset_bytes(remote_url)
+            if not data:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime or "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if raw.startswith("/__profileicon/"):
             sid = raw[len("/__profileicon/"):].strip("/")
             if not sid.isdigit():
@@ -823,7 +842,8 @@ class BridgeAPI:
         self.cfg.setdefault("augment_ocr_enabled", False)
         self.cfg.setdefault("augment_overlay_enabled", False)
         self.cfg.setdefault("mood_hud_enabled", True)
-        self.cfg.setdefault("mood_hud_pos", "top_right")
+        self.cfg.setdefault("mood_hud_pos", "client_center")
+        self.cfg.setdefault("mood_hud_every_win", True)
         self.cfg.setdefault("mood_hud_loss_threshold", 3)
         self.cfg.setdefault("mood_hud_win_threshold", 4)
         self._last_mood_game_id = None
@@ -1921,6 +1941,92 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    # ---------------------------------------------------------- 海斗回顾 & 分享卡片
+    def recap_build(self, period="all", mode="all", puuid=None):
+        try:
+            hs = HS.get()
+            target_pu = puuid or (self.me or {}).get("puuid") or hs.stats().get("selfPuuid") or ""
+            return recap_engine.build_recap(
+                hs,
+                puuid=target_pu,
+                period=str(period or "all"),
+                mode=str(mode or "all"),
+                assets_mod=AS.get(),
+                asset_url_fn=asset_url,
+                profile_url_fn=profile_icon_url,
+                default_region=self.cfg.get("region", "HN1"),
+                core=core,
+            )
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def recap_save_png(self, data_url, filename=None, use_dialog=False):
+        try:
+            if use_dialog and self.win is not None:
+                try:
+                    import webview
+                    save_name = os.path.basename(str(filename or "HaidouRecap.png"))
+                    if not save_name.lower().endswith(".png"):
+                        save_name += ".png"
+                    default_dir = os.path.join(_paths.APP_ROOT, "exports", "recap")
+                    _paths.ensure_dir(default_dir)
+                    chosen = self.win.create_file_dialog(
+                        webview.SAVE_DIALOG,
+                        directory=default_dir,
+                        save_filename=save_name,
+                        file_types=("PNG 图片 (*.png)",),
+                    )
+                    if not chosen:
+                        return {"ok": False, "cancelled": True}
+                    out_path = chosen[0] if isinstance(chosen, (list, tuple)) else str(chosen)
+                    raw = recap_engine.decode_data_url_png(data_url)
+                    with open(out_path, "wb") as f:
+                        f.write(raw)
+                    return {"ok": True, "path": out_path, "dir": os.path.dirname(out_path), "bytes": len(raw)}
+                except Exception:
+                    pass
+            return recap_engine.save_recap_png(data_url, filename=filename)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def recap_copy_png(self, data_url):
+        try:
+            return recap_engine.copy_png_to_clipboard_win(data_url)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def recap_open_exports(self):
+        try:
+            out_dir = os.path.join(_paths.APP_ROOT, "exports", "recap")
+            _paths.ensure_dir(out_dir)
+            os.startfile(out_dir)
+            return {"ok": True, "dir": out_dir}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ---------------------------------------------------------- GitHub 版本检查
+    def check_update(self, force=False):
+        try:
+            cache_p = os.path.join(_paths.STATE_DIR, "update_check.json")
+            return UPD.check_for_update(
+                current_version=UPD.APP_VERSION,
+                cache_path=cache_p,
+                force=bool(force),
+            )
+        except Exception as e:
+            return {"ok": False, "hasUpdate": False, "currentVersion": UPD.APP_VERSION, "error": str(e)}
+
+    def open_release_url(self, url=None):
+        import webbrowser
+        target = str(url or UPD.RELEASES_URL).strip()
+        if not target.startswith("https://github.com/"):
+            target = UPD.RELEASES_URL
+        try:
+            webbrowser.open(target)
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     # ---------------------------------------------------------- 公开数据同步
     def sync_all(self):
         try:
@@ -2192,22 +2298,27 @@ class BridgeAPI:
             "overlay_hide_ingame": self.cfg["overlay_hide_ingame"],
         }
 
-    def set_mood_hud(self, enabled, position=None):
+    def set_mood_hud(self, enabled, position=None, every_win=None):
         self.cfg["mood_hud_enabled"] = bool(enabled)
-        if position in ("top_right", "top_center", "bottom_right"):
+        if position in MH.VALID_POSITIONS:
             self.cfg["mood_hud_pos"] = position
+        if every_win is not None:
+            self.cfg["mood_hud_every_win"] = bool(every_win)
         _save_json(CONFIG_PATH, self.cfg)
         return {
             "ok": True,
             "mood_hud_enabled": self.cfg["mood_hud_enabled"],
             "mood_hud_pos": self.cfg["mood_hud_pos"],
+            "mood_hud_every_win": bool(self.cfg.get("mood_hud_every_win", True)),
         }
 
-    def preview_mood_hud(self, kind="tilt"):
+    def preview_mood_hud(self, kind="win"):
         try:
-            pos = self.cfg.get("mood_hud_pos", "top_right")
+            pos = self.cfg.get("mood_hud_pos", "client_center")
             if kind == "hot":
-                MH.maybe_notify_streak(5, enabled=True, position=pos, win_threshold=4)
+                MH.maybe_notify_streak(5, enabled=True, position=pos, win_threshold=4, every_win=True, kda_text="金克丝 16/4/19")
+            elif kind == "win":
+                MH.maybe_notify_streak(1, enabled=True, position=pos, every_win=True, kda_text="亚索 12/2/16")
             else:
                 MH.maybe_notify_streak(-3, enabled=True, position=pos, loss_threshold=3)
             return {"ok": True}
@@ -2223,26 +2334,46 @@ class BridgeAPI:
                 puuid = (self.me or {}).get("puuid") or (hs.data or {}).get("selfPuuid") or ""
                 if not puuid:
                     return
-                got = core.find_lcu()
-                if got:
-                    try:
-                        hs.sync_summoner_history(core, got[0], got[1], puuid=puuid, limit=10)
-                    except Exception:
-                        pass
-                prof = hs.build_profile(puuid, limit=1, compact=True) or {}
-                matches = prof.get("matches") or []
-                latest_gid = matches[0].get("gameId") if matches else None
-                if latest_gid and latest_gid == self._last_mood_game_id:
-                    return
+                time.sleep(0.8)
+                region = self.cfg.get("region", "HN1")
+                assets_mod = AS.get()
+                for attempt in range(2):
+                    if core.find_lcu():
+                        try:
+                            hs.sync_summoner_history(core, puuid=puuid, count=10, region=region, assets_mod=assets_mod)
+                        except Exception:
+                            pass
+                    prof = hs.build_profile(puuid, assets_mod=assets_mod, limit=5, compact=True) or {}
+                    matches = prof.get("matches") or []
+                    latest = matches[0] if matches else {}
+                    latest_gid = latest.get("gameId")
+                    if latest_gid and latest_gid != self._last_mood_game_id:
+                        break
+                    if attempt == 0:
+                        time.sleep(1.5)
+                else:
+                    if latest_gid and latest_gid == self._last_mood_game_id:
+                        return
+
                 if latest_gid:
                     self._last_mood_game_id = latest_gid
+
+                kda_text = ""
+                if latest and latest.get("heroName"):
+                    k = int(latest.get("kills") or 0)
+                    d = int(latest.get("deaths") or 0)
+                    a = int(latest.get("assists") or 0)
+                    kda_text = f"{latest['heroName']} {k}/{d}/{a}"
+
                 streak = ((prof.get("summary") or {}).get("streak")) or 0
                 MH.maybe_notify_streak(
                     streak,
                     enabled=bool(self.cfg.get("mood_hud_enabled", True)),
-                    position=self.cfg.get("mood_hud_pos", "top_right"),
+                    position=self.cfg.get("mood_hud_pos", "client_center"),
                     loss_threshold=int(self.cfg.get("mood_hud_loss_threshold") or 3),
                     win_threshold=int(self.cfg.get("mood_hud_win_threshold") or 4),
+                    every_win=bool(self.cfg.get("mood_hud_every_win", True)),
+                    kda_text=kda_text,
                 )
             except Exception:
                 pass
@@ -2758,8 +2889,49 @@ class BridgeAPI:
     def lcu_set_profile_bg(self, skin_id):
         return lcu_tools.set_profile_background(core, skin_id)
 
-    def lcu_set_presence(self, status_msg=None, availability=None, tier=None, division="I", queue="RANKED_SOLO_5x5"):
-        return lcu_tools.set_presence(core, status_msg=status_msg, availability=availability, tier=tier, division=division, queue=queue)
+    def lcu_set_presence(self, status_msg=None, availability=None, tier=None, division="I", queue="RANKED_SOLO_5x5", fake_ingame_hours=None):
+        return lcu_tools.set_presence(
+            core,
+            status_msg=status_msg,
+            availability=availability,
+            tier=tier,
+            division=division,
+            queue=queue,
+            fake_ingame_hours=fake_ingame_hours,
+        )
+
+    def lcu_get_challenges(self):
+        return lcu_tools.get_player_challenges(core)
+
+    def lcu_set_challenge_tokens(self, challenge_ids, title=None):
+        return lcu_tools.set_challenge_tokens(core, challenge_ids, title=title)
+
+    def lcu_set_profile_icon(self, icon_id):
+        return lcu_tools.set_profile_icon(core, icon_id)
+
+    def lcu_list_settings_presets(self):
+        return lcu_tools.list_settings_presets()
+
+    def lcu_save_settings_preset(self, name):
+        return lcu_tools.save_settings_preset(core, name)
+
+    def lcu_apply_settings_preset(self, preset_id):
+        return lcu_tools.apply_settings_preset(core, preset_id)
+
+    def lcu_delete_settings_preset(self, preset_id):
+        return lcu_tools.delete_settings_preset(preset_id)
+
+    def lcu_get_friends(self):
+        return lcu_tools.get_friends(core)
+
+    def lcu_invite_friends(self, summoner_ids):
+        return lcu_tools.invite_friends_to_lobby(core, summoner_ids)
+
+    def lcu_spectate_player(self, puuid="", game_queue_type=""):
+        return lcu_tools.spectate_player(core, puuid=puuid, game_queue_type=game_queue_type)
+
+    def lcu_dodge_champ_select(self):
+        return lcu_tools.dodge_champ_select(core)
 
     # ---- 创建对局与房间工具 (LCU Lobby) ----
     def lcu_get_lobby_state(self):
@@ -2811,8 +2983,50 @@ class BridgeAPI:
     def lcu_fill_custom_bots(self, side="200", difficulty="MEDIUM"):
         return lcu_tools.fill_custom_bots(core, side=side, difficulty=difficulty, assets_mod=AS.get())
 
+    def lcu_set_party_type(self, party_type):
+        return lcu_tools.set_lobby_party_type(core, party_type)
+
+    def lcu_set_position_preferences(self, first_pref="FILL", second_pref="FILL"):
+        return lcu_tools.set_position_preferences(core, first_pref=first_pref, second_pref=second_pref)
+
+    def lcu_get_quickplay_slots(self):
+        return lcu_tools.get_quickplay_player_slots(core)
+
+    def lcu_set_quickplay_slots(self, slots):
+        return lcu_tools.set_quickplay_player_slots(core, slots)
+
+    def lcu_clear_custom_bots(self, side="both"):
+        return lcu_tools.clear_custom_bots(core, side=side, assets_mod=AS.get())
+
     def lobby_send_chat(self, message):
         return lcu_tools.send_champ_select_chat(core, message)
+
+    def lcu_get_loot_disenchant(self):
+        return lcu_tools.get_loot_disenchant_summary(core, assets_mod=AS.get())
+
+    def lcu_disenchant_shards(self, items):
+        return lcu_tools.disenchant_champion_shards(core, items)
+
+    def lcu_forge_key_fragments(self, count=None):
+        return lcu_tools.forge_key_fragments(core, count=count)
+
+    def lcu_get_rewards_summary(self):
+        return lcu_tools.get_unclaimed_rewards_summary(core)
+
+    def lcu_claim_mission_reward(self, mission_id, reward_groups):
+        return lcu_tools.claim_mission_reward(core, mission_id, reward_groups)
+
+    def lcu_claim_event_rewards(self, event_id):
+        return lcu_tools.claim_event_hub_rewards(core, event_id)
+
+    def lcu_claim_reward_grant(self, grant_id, reward_group_id="", selections=None):
+        return lcu_tools.claim_reward_grant(core, grant_id, reward_group_id, selections)
+
+    def lcu_claim_all_rewards(self):
+        return lcu_tools.claim_all_rewards(core)
+
+    def lcu_restart_ux(self):
+        return lcu_tools.restart_client_ux(core)
 
     # ---- 蓝色精粹炫彩商店 ----
     def chroma_scan(self, force=False):
@@ -2931,6 +3145,23 @@ class BridgeAPI:
     def apply_recommended_spells(self, champion_id=None, map_id=12, position="NONE"):
         flash_pos = (self.auto.cfg or {}).get("flash_pos", "auto")
         return lcu_tools.apply_recommended_spells(core, champion_id=champion_id, map_id=map_id, position=position, flash_pos=flash_pos)
+
+    def apply_recommended_item_set(self, champion_id=None, map_id=12):
+        cid = champion_id
+        if not cid and self.ctx:
+            p = self.ctx.my_player()
+            cid = p.get("championId") if p else None
+        if not cid:
+            return {"ok": False, "error": "未选中英雄"}
+        hx = self._ensure_hx()
+        bb = hx.build(cid) if hx else None
+        a = AS.get()
+        hname = a.hero_name(cid) if cid else ""
+        return lcu_tools.apply_recommended_item_set(core, cid, bb, hero_name=hname, map_id=map_id)
+
+    def randomize_champ_select_skin(self, mode=None):
+        m = mode or (self.auto.cfg or {}).get("skin_random_mode", "chroma_first")
+        return lcu_tools.randomize_champ_select_skin(core, mode=m)
 
     def _build_overlay_hero_pack(self, cid, hx, a, asset_url):
         if not cid:

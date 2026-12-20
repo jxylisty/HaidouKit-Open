@@ -6,6 +6,7 @@
   <title>HaidouKit Open · 海克斯大乱斗开源助手</title>
   <link rel="icon" type="image/x-icon" href="/assets/haidoukit.ico" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/recap.css" />
 </head>
 <body>
   <canvas id="fx-canvas"></canvas>
@@ -76,6 +77,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18M6 15l4-4 4 3 6-8"/><path d="M16 6h4v4"/></svg>
           <span>状态</span>
         </button>
+        <button class="rail-btn nav-tab rail-btn-recap" data-tab="recap" title="海斗回顾 · 年度总结与分享卡片">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.6 6.2L21 9.5l-4.8 4.2 1.5 6.3L12 16.6 6.3 20l1.5-6.3L3 9.5l6.4-1.3L12 2z"/></svg>
+          <span>回顾</span>
+        </button>
         <button class="rail-btn nav-tab" data-tab="wiki" title="英雄图鉴与手册">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span>资料</span>
@@ -114,6 +119,10 @@
   <div class="toast" id="toast"></div>
   <script src="/app.js"></script>
   <script src="/review.js"></script>
+  <script src="/recap-world.js"></script>
+  <script src="/recap-film.js"></script>
+  <script src="/recap-audio.js"></script>
+  <script src="/recap.js"></script>
   <script src="/chroma.js"></script>
 </body>
 </html>

@@ -54,7 +54,8 @@ const state = {
   ovClickThrough: false,
   autoJumpMatch: true,
   moodHudEnabled: true,
-  moodHudPos: "top_right",
+  moodHudPos: "client_center",
+  moodHudEveryWin: true,
   _renderSeq: 0,
   boot: null,
   match: null,
@@ -107,10 +108,35 @@ const state = {
   focusedTplIdx: 0,
   lcuSkinHeroId: 157,
   lcuSkins: [],
+  settingsLcuTab: "appearance",
+  lcuChallenges: [],
+  lcuChallengesLoaded: false,
+  lcuSelectedChallengeId: "",
+  lcuIconIdInput: "0",
+  lcuFakeHours: "0",
+  lcuPresets: [],
+  lcuPresetsLoaded: false,
+  lcuPresetName: "",
   // 创建对局与房间工具
   lobbyState: null,
-  lobbyQueues: { available: [], unavailable: [], availableIds: [] },
+  lobbyQueues: { available: [], unavailable: [], availableIds: [], groups: [], maps: {} },
   lobbyQueuesLoaded: false,
+  lobbyQueuesLoading: false,
+  lobbyQueuesFetchedAt: 0,
+  lobbyQueuesError: "",
+  lobbyFetchEpoch: 0,
+  lobbyBusyKey: "",
+  lobbySubTab: "matchmaking",
+  lobbyCategory: "all",
+  lobbyShowUnavailable: false,
+  lobbyMaps: {},
+  lobbyFriends: [],
+  lobbyFriendsLoaded: false,
+  lobbyFriendsLoading: false,
+  lobbyFriendsError: "",
+  lobbyFriendFilter: "online",
+  lobbyFriendSearch: "",
+  lobbySelectedFriends: [],
   lobbyBots: [],
   lobbyBotsFromLcu: false,
   lobbyQueueSearch: "",
@@ -188,6 +214,15 @@ function uiIcon(name, size = 13) {
     star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
     bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="14" r="1" fill="currentColor" stroke="none"/>',
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    unlock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+    search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+    trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+    swords: '<path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/><path d="M9.5 6.5L21 18v3h-3L6.5 9.5"/>',
   };
   const body = paths[name];
   if (!body) return "";
@@ -266,16 +301,27 @@ function applyGlobalLcu(lcuObj, fallbackMe) {
   }
 
   if (state.tab === "lobby") {
-    const needSync = (prevConn !== connected)
-      || (prevPhase !== state.lcu.phase)
-      || state.lcu.phase === "Lobby"
-      || state.lcu.phase === "Matchmaking"
-      || !state.lobbyState
-      || (!!state.lobbyState.connected !== connected);
-    if (needSync) refreshLobbyLiveOnly();
-    if (!prevConn && connected && !state.lobbyQueuesLoaded) {
+    if (prevConn && !connected) {
+      resetLobbyState(false);
+      state.lobbyState = { ok: true, connected: false, phase: null, inLobby: false, lobby: null };
+      if (typeof _syncLobbyView === "function") _syncLobbyView();
+    } else if (!prevConn && connected) {
       refreshLobbyData(true);
+    } else {
+      const phaseChanged = prevPhase !== state.lcu.phase;
+      const needSync = phaseChanged
+        || state.lcu.phase === "Lobby"
+        || state.lcu.phase === "Matchmaking"
+        || !state.lobbyState
+        || (!!state.lobbyState.connected !== connected);
+      if (needSync) refreshLobbyLiveOnly();
+      if (phaseChanged && (state.lcu.phase === "Lobby" || prevPhase === "Lobby")) {
+        const age = Date.now() - (state.lobbyQueuesFetchedAt || 0);
+        if (age > 10000) fetchLobbyQueues(true);
+      }
     }
+  } else if (prevConn && !connected) {
+    resetLobbyState(false);
   }
   if (state.tab === "chroma" && !prevConn && connected && typeof onChromaLcuConnected === "function") {
     onChromaLcuConnected();
@@ -293,8 +339,10 @@ async function handleAccountSwitch(newPuuid) {
   state.historyProfiles = {};
   state.activeHistoryPuuid = newPuuid || "";
   state.achData = {};
+  if (typeof resetLobbyState === "function") resetLobbyState(true);
   if (typeof resetChromaStoreState === "function") resetChromaStoreState();
   if (state.tab === "chroma" && typeof renderTab === "function") renderTab();
+  if (state.tab === "lobby" && typeof refreshLobbyData === "function") refreshLobbyData(true);
   if (state.tab === "history") {
     await initHistoryWorkspace();
     if (state.tab === "history") renderTab();
@@ -556,6 +604,7 @@ function syncCtrlSwitches() {
   sw("sw-ov-ct", state.ovClickThrough);
   sw("sw-auto-jump", state.autoJumpMatch);
   sw("sw-mood-hud", state.moodHudEnabled);
+  sw("sw-mood-every-win", state.moodHudEveryWin);
   const dot = document.getElementById("ov-ct-dot");
   if (dot) dot.style.display = state.ovClickThrough ? "inline-block" : "none";
 }
@@ -608,21 +657,34 @@ async function toggleAutoJump() {
 async function toggleMoodHud() {
   state.moodHudEnabled = !state.moodHudEnabled;
   syncCtrlSwitches();
-  if (api()) await api().set_mood_hud(state.moodHudEnabled, state.moodHudPos);
-  showToast(state.moodHudEnabled ? "已开启连败降血压 / 连胜氛围穿透 HUD" : "已关闭连败/连胜提示 HUD");
+  if (api()) await api().set_mood_hud(state.moodHudEnabled, state.moodHudPos, state.moodHudEveryWin);
+  showToast(state.moodHudEnabled ? "已开启客户端胜利庆贺 / 连败降血压 HUD" : "已关闭胜利/连败提示 HUD");
+}
+
+async function toggleMoodEveryWin() {
+  state.moodHudEveryWin = !state.moodHudEveryWin;
+  syncCtrlSwitches();
+  if (api()) await api().set_mood_hud(state.moodHudEnabled, state.moodHudPos, state.moodHudEveryWin);
+  showToast(state.moodHudEveryWin ? "已开启每赢一局弹出客户端鼓励横幅" : "已切换为仅连胜/连败时弹出");
 }
 
 async function changeMoodHudPos(pos) {
-  state.moodHudPos = pos || "top_right";
-  if (api()) await api().set_mood_hud(state.moodHudEnabled, state.moodHudPos);
+  state.moodHudPos = pos || "client_center";
+  if (api()) await api().set_mood_hud(state.moodHudEnabled, state.moodHudPos, state.moodHudEveryWin);
   showToast("HUD 显示位置已更新");
 }
 
 async function previewMoodHud(kind) {
   if (!api()) return;
   const r = await api().preview_mood_hud(kind);
-  if (r && r.ok) showToast(kind === "hot" ? "已弹出连胜氛围穿透预览" : "已弹出降血压穿透预览（不挡鼠标）");
-  else showToast((r && r.error) || "预览失败");
+  if (r && r.ok) {
+    const msg = kind === "win"
+      ? "已弹出单局胜利客户端横幅预览"
+      : (kind === "hot" ? "已弹出连胜金光客户端横幅预览" : "已弹出降血压穿透预览（不挡鼠标）");
+    showToast(msg);
+  } else {
+    showToast((r && r.error) || "预览失败");
+  }
 }
 
 window.jumpToPlayerHistory = async function (puuid) {
@@ -681,6 +743,9 @@ function switchTab(tab) {
     b.classList.toggle("active", b.dataset.tab === state.tab);
   });
   renderTab();
+  if (state.tab === "lobby" && state.tab !== previousTab && typeof ensureLobbyFresh === "function") {
+    ensureLobbyFresh(false);
+  }
   if (state.tab !== previousTab) {
     const main = document.getElementById("main-area");
     if (main) {
@@ -700,6 +765,7 @@ function renderTab() {
   else if (state.tab === "history") renderQuery(box, seq);
   else if (state.tab === "review") renderMatchReview(box, seq);
   else if (state.tab === "elo") renderEloAnalysis(box, seq);
+  else if (state.tab === "recap") renderRecap(box, seq);
   else if (state.tab === "wiki") renderWiki(box, seq);
   else if (state.tab === "auto") renderAuto(box, seq);
   else if (state.tab === "lobby") renderLobby(box, seq);
@@ -1068,6 +1134,15 @@ async function renderAuto(box, seq) {
     </div>
   ` : "";
 
+  const skinSub = cfg.auto_random_skin ? `
+    <div class="auto-subparam">
+      <span style="color:var(--dim);">随机换肤策略</span>
+      <div class="seg-pills">
+        ${[["chroma_first", "炫彩优先"], ["all_owned", "全部已拥有"], ["chroma_only", "仅随机炫彩"]].map(([v, lbl]) => `<button class="seg-pill ${(cfg.skin_random_mode || "chroma_first") === v ? "active" : ""}" onclick="toggleAutoKey('skin_random_mode', '${v}')">${lbl}</button>`).join("")}
+      </div>
+    </div>
+  ` : "";
+
   const chatSub = cfg.auto_chat_brief ? `
     <div class="auto-subparam">
       <span style="color:var(--dim);">使用「播报模板」中的默认模板</span>
@@ -1117,6 +1192,8 @@ async function renderAuto(box, seq) {
         ${renderSwitchItem("auto_trade", "自动处理交换请求", "队友用更优先英雄发起交换时自动接受")}
         ${renderSwitchItem("auto_runes", "选人自动套用推荐符文", "英雄锁定/变更时自动写入并切到推荐符文页")}
         ${renderSwitchItem("auto_spells", "选人自动设置推荐技能", "自动带雪球/闪现等模式推荐技能", spellsSub)}
+        ${renderSwitchItem("auto_item_set", "选人自动写入局内出装", "英雄锁定/变更时将 HaidouKit 推荐出装同步至 LOL 局内商店")}
+        ${renderSwitchItem("auto_random_skin", "选人自动随机已拥有皮肤 / 炫彩", "随到英雄后自动换上已拥有的炫彩或皮肤", skinSub)}
         ${renderSwitchItem("auto_chat_brief", "进选人自动播报战绩", "进入选人 3 秒后按默认模板发一条队伍播报", chatSub)}
 
         <div class="auto-group-title">匹配与通用</div>
@@ -1238,9 +1315,123 @@ async function applyPresenceState() {
   const avail = (document.getElementById("lcu-avail") || {}).value || "chat";
   const tier = (document.getElementById("lcu-tier") || {}).value || "NONE";
   const msg = (document.getElementById("lcu-status-msg") || {}).value ?? null;
-  const r = await api().lcu_set_presence(msg, avail, tier, "I", "RANKED_SOLO_5x5");
-  if (r && r.ok) showToast("在线状态与段位伪装已应用");
+  const fakeHrs = Number((document.getElementById("lcu-fake-hours") || {}).value ?? state.lcuFakeHours ?? 0);
+  state.lcuFakeHours = String(fakeHrs || 0);
+  const r = await api().lcu_set_presence(msg, avail, tier, "I", "RANKED_SOLO_5x5", fakeHrs > 0 ? fakeHrs : 0);
+  if (r && r.ok) showToast(fakeHrs > 0 ? `已应用在线状态与「游戏中 ${fakeHrs} 小时」整活` : "在线状态与段位伪装已应用");
   else showToast((r && r.error) || "应用失败");
+}
+
+function setSettingsLcuTab(tab) {
+  state.settingsLcuTab = ["appearance", "fun", "keys"].includes(tab) ? tab : "appearance";
+  renderTab();
+  if (state.settingsLcuTab === "fun" && !state.lcuChallengesLoaded) {
+    loadLcuChallenges(false);
+  } else if (state.settingsLcuTab === "keys" && !state.lcuPresetsLoaded) {
+    loadLcuSettingsPresets(false);
+  }
+}
+
+async function loadLcuChallenges(force = false) {
+  if (!api() || (!force && state.lcuChallengesLoaded)) return;
+  const r = await api().lcu_get_challenges();
+  if (r && r.ok) {
+    state.lcuChallenges = r.tokens || [];
+    state.lcuChallengesLoaded = true;
+    if (!state.lcuSelectedChallengeId && state.lcuChallenges.length) {
+      state.lcuSelectedChallengeId = String((r.equippedIds && r.equippedIds[0]) || state.lcuChallenges[0].id);
+    }
+    if (state.tab === "settings" && state.settingsLcuTab === "fun") renderTab();
+  } else if (force) {
+    showToast((r && r.error) || "读取成就勋章失败");
+  }
+}
+
+async function applyTripleChallenge() {
+  if (!api()) return;
+  const cid = Number((document.getElementById("lcu-challenge-sel") || {}).value || state.lcuSelectedChallengeId);
+  if (!cid || cid <= 0) { showToast("请先选择一个已解锁的成就勋章"); return; }
+  state.lcuSelectedChallengeId = String(cid);
+  const r = await api().lcu_set_challenge_tokens([cid, cid, cid]);
+  if (r && r.ok) showToast("已三连佩戴同一枚成就勋章！");
+  else showToast((r && r.error) || "设置三连勋章失败");
+}
+
+async function clearChallengeTokens() {
+  if (!api()) return;
+  const r = await api().lcu_set_challenge_tokens([]);
+  if (r && r.ok) showToast("已清空全部展示勋章");
+  else showToast((r && r.error) || "清空勋章失败");
+}
+
+async function applyProfileIcon(presetId) {
+  if (!api()) return;
+  const raw = presetId !== undefined ? presetId : ((document.getElementById("lcu-icon-id") || {}).value ?? state.lcuIconIdInput);
+  const iid = Number(raw);
+  if (!Number.isFinite(iid) || iid < 0) { showToast("请输入有效的非负整数头像 ID"); return; }
+  state.lcuIconIdInput = String(iid);
+  const r = await api().lcu_set_profile_icon(iid);
+  if (r && r.ok) showToast(`已切换召唤师头像 ID: ${iid}`);
+  else showToast((r && r.error) || "切换头像失败");
+}
+
+async function loadLcuSettingsPresets(force = false) {
+  if (!api() || (!force && state.lcuPresetsLoaded)) return;
+  const r = await api().lcu_list_settings_presets();
+  if (r && r.ok) {
+    state.lcuPresets = r.presets || [];
+    state.lcuPresetsLoaded = true;
+    if (state.tab === "settings" && state.settingsLcuTab === "keys") renderTab();
+  }
+}
+
+async function saveLcuSettingsPreset() {
+  if (!api()) return;
+  const inp = document.getElementById("lcu-preset-name");
+  const name = String((inp && inp.value) || state.lcuPresetName || "").trim();
+  if (!name) { showToast("请先输入键位预设名称（如：大号主力键位）"); return; }
+  const r = await api().lcu_save_settings_preset(name);
+  if (r && r.ok) {
+    state.lcuPresets = r.presets || [];
+    state.lcuPresetsLoaded = true;
+    state.lcuPresetName = "";
+    showToast(`已保存当前账号键位与游戏设置：${name}`);
+    if (state.tab === "settings") renderTab();
+  } else {
+    showToast((r && r.error) || "保存键位预设失败");
+  }
+}
+
+async function applyLcuSettingsPreset(presetId) {
+  if (!api() || !presetId) return;
+  const r = await api().lcu_apply_settings_preset(presetId);
+  if (r && r.ok) showToast(`已将预设「${r.name}」套用到当前客户端！`);
+  else showToast((r && r.error) || "套用键位预设失败");
+}
+
+async function deleteLcuSettingsPreset(presetId) {
+  if (!api() || !presetId) return;
+  const r = await api().lcu_delete_settings_preset(presetId);
+  if (r && r.ok) {
+    state.lcuPresets = r.presets || [];
+    showToast("已删除该键位预设");
+    if (state.tab === "settings") renderTab();
+  } else {
+    showToast((r && r.error) || "删除预设失败");
+  }
+}
+
+async function doRestartClientUx() {
+  if (!api()) return;
+  setStatus("正在热重启客户端界面…", "warn");
+  const r = await api().lcu_restart_ux();
+  if (r && r.ok) {
+    showToast("已触发客户端 UX 热重启，界面将在数秒内恢复（不掉登录/不退房）");
+    setStatus("已发送热重启指令", "ok");
+  } else {
+    showToast((r && r.error) || "热重启客户端 UX 失败");
+    setStatus((r && r.error) || "热重启失败", "bad");
+  }
 }
 
 let chatTemplatesRequest = null;
@@ -3567,16 +3758,20 @@ async function renderSettings(box, seq) {
         <div class="ctrl-row"><span>进入游戏对局后自动隐藏</span><div id="sw-ov-hide" class="switch ${state.ovHideInGame ? "on" : ""}" onclick="toggleOvHide()"></div></div>
         <div class="ctrl-row"><span>悬浮窗鼠标穿透 (Alt+F9)</span><div id="sw-ov-ct" class="switch ${state.ovClickThrough ? "on" : ""}" onclick="toggleOverlayCtFromMain()"></div></div>
         <div class="ctrl-row"><span>进局自动切到「对局」页</span><div id="sw-auto-jump" class="switch ${state.autoJumpMatch ? "on" : ""}" onclick="toggleAutoJump()"></div></div>
-        <div class="ctrl-row"><span>连败降血压 / 连胜氛围 HUD（鼠标穿透）</span><div id="sw-mood-hud" class="switch ${state.moodHudEnabled ? "on" : ""}" onclick="toggleMoodHud()"></div></div>
+        <div class="ctrl-row"><span>连败降血压 / 胜利庆贺 HUD（客户端穿透）</span><div id="sw-mood-hud" class="switch ${state.moodHudEnabled ? "on" : ""}" onclick="toggleMoodHud()"></div></div>
+        <div class="ctrl-row"><span>每赢一局即弹出鼓励横幅（连胜自动升级金光特效）</span><div id="sw-mood-every-win" class="switch ${state.moodHudEveryWin ? "on" : ""}" onclick="toggleMoodEveryWin()"></div></div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;">
           <select class="select" style="height:28px;font-size:12px;" onchange="changeMoodHudPos(this.value)">
-            <option value="top_right" ${state.moodHudPos === "top_right" ? "selected" : ""}>HUD 位置：右上角</option>
-            <option value="top_center" ${state.moodHudPos === "top_center" ? "selected" : ""}>HUD 位置：顶部居中</option>
-            <option value="bottom_right" ${state.moodHudPos === "bottom_right" ? "selected" : ""}>HUD 位置：右下角</option>
+            <option value="client_center" ${state.moodHudPos === "client_center" ? "selected" : ""}>HUD 位置：LOL 客户端正中偏上（推荐）</option>
+            <option value="client_top" ${state.moodHudPos === "client_top" ? "selected" : ""}>HUD 位置：LOL 客户端顶部居中</option>
+            <option value="top_center" ${state.moodHudPos === "top_center" ? "selected" : ""}>HUD 位置：屏幕顶部居中</option>
+            <option value="top_right" ${state.moodHudPos === "top_right" ? "selected" : ""}>HUD 位置：屏幕右上角</option>
+            <option value="bottom_right" ${state.moodHudPos === "bottom_right" ? "selected" : ""}>HUD 位置：屏幕右下角</option>
           </select>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-accent" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewMoodHud('win')">预览胜利</button>
+            <button class="btn btn-gold" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewMoodHud('hot')">预览连胜</button>
             <button class="btn" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewMoodHud('tilt')">预览降血压</button>
-            <button class="btn" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewMoodHud('hot')">预览连胜</button>
           </div>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06);">
@@ -3621,46 +3816,134 @@ async function renderSettings(box, seq) {
           </div>
           <button class="btn btn-gold" style="height:30px;padding:0 12px;font-size:12px;" onclick="doSyncMayhemStats()">更新胜率库</button>
         </div>
-      </div>
-
-      <!-- 5. 客户端外观与在线状态 (LCU) -->
-      <div class="card" style="grid-column:1 / -1;">
-        <h3 class="card-title">客户端外观与在线状态（LCU）</h3>
-        <div class="settings-lcu-grid">
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="font-size:12.5px;color:var(--dim);">个人主页背景皮肤（任意皮肤原画，无需拥有）</div>
-            <div style="display:flex;gap:8px;">
-              <select id="lcu-bg-hero" class="input" style="flex:1;height:34px;" onchange="loadLcuSkins(this.value)">
-                ${(state.codex || []).map((c) => `<option value="${c.id}" ${Number(c.id) === Number(state.lcuSkinHeroId) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-              </select>
-              <select id="lcu-bg-skin" class="input" style="flex:1.4;height:34px;">
-                ${(state.lcuSkins || []).length ? state.lcuSkins.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("") : `<option value="">点击加载皮肤…</option>`}
-              </select>
-              <button class="btn btn-gold" style="height:34px;" onclick="applyProfileBg()">应用背景</button>
-            </div>
+        <div class="sync-row">
+          <div>
+            <div style="font-weight:700;font-size:13px;">GitHub 版本更新</div>
+            <div id="settings-update-meta" style="font-size:11.5px;color:var(--dim);">${state.updateInfo && state.updateInfo.hasUpdate ? `发现新版本 ${esc(state.updateInfo.latestVersion)}（当前 v${esc(state.updateInfo.currentVersion || "1.0.1")}）` : `当前版本 v${esc((state.updateInfo && state.updateInfo.currentVersion) || "1.0.1")}`}</div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="font-size:12.5px;color:var(--dim);">好友列表在线状态 & 伪装段位</div>
-            <div style="display:flex;gap:8px;">
-              <select id="lcu-avail" class="input" style="flex:1;height:34px;">
-                <option value="chat">在线（绿点）</option>
-                <option value="away">离开（黄点）</option>
-                <option value="dnd">游戏中（红点）</option>
-                <option value="offline">隐身离线</option>
-              </select>
-              <select id="lcu-tier" class="input" style="flex:1;height:34px;">
-                <option value="NONE">段位：不修改</option>
-                <option value="CHALLENGER">最强王者</option>
-                <option value="GRANDMASTER">傲世宗师</option>
-                <option value="MASTER">超凡大师</option>
-                <option value="DIAMOND">璀璨钻石</option>
-                <option value="EMERALD">流光翡翠</option>
-              </select>
-              <input id="lcu-status-msg" class="input" style="flex:1.2;height:34px;" placeholder="自定义签名（可留空）" />
-              <button class="btn btn-accent" style="height:34px;" onclick="applyPresenceState()">应用</button>
-            </div>
+          <div style="display:flex;gap:6px;">
+            ${state.updateInfo && state.updateInfo.hasUpdate ? `<button class="btn btn-gold" style="height:30px;padding:0 12px;font-size:12px;" onclick="openUpdateRelease()">前往下载</button>` : ""}
+            <button class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="checkAppUpdate(true)">检查更新</button>
           </div>
         </div>
+      </div>
+
+      <!-- 5. LCU 整活与客户端工具箱 -->
+      <div class="card" style="grid-column:1 / -1;">
+        <div class="lcu-toolbox-head">
+          <h3 class="card-title" style="margin:0;">LCU 整活与客户端工具箱</h3>
+          <div class="subtab-bar">
+            <button type="button" class="subtab-btn ${state.settingsLcuTab === "appearance" ? "active" : ""}" onclick="setSettingsLcuTab('appearance')">外观与状态</button>
+            <button type="button" class="subtab-btn ${state.settingsLcuTab === "fun" ? "active" : ""}" onclick="setSettingsLcuTab('fun')">勋章与头像整活</button>
+            <button type="button" class="subtab-btn ${state.settingsLcuTab === "keys" ? "active" : ""}" onclick="setSettingsLcuTab('keys')">多号键位同步</button>
+          </div>
+        </div>
+
+        ${state.settingsLcuTab === "appearance" ? `
+          <div class="settings-lcu-grid">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:12.5px;color:var(--dim);">个人主页背景皮肤（任意皮肤原画，无需拥有）</div>
+              <div style="display:flex;gap:8px;">
+                <select id="lcu-bg-hero" class="input" style="flex:1;height:34px;" onchange="loadLcuSkins(this.value)">
+                  ${(state.codex || []).map((c) => `<option value="${c.id}" ${Number(c.id) === Number(state.lcuSkinHeroId) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+                </select>
+                <select id="lcu-bg-skin" class="input" style="flex:1.4;height:34px;">
+                  ${(state.lcuSkins || []).length ? state.lcuSkins.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("") : `<option value="">点击加载皮肤…</option>`}
+                </select>
+                <button class="btn btn-gold" style="height:34px;" onclick="applyProfileBg()">应用背景</button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:12.5px;color:var(--dim);">在线状态 · 伪装段位 · 游戏中超长挂机整活</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select id="lcu-avail" class="input" style="flex:1;min-width:110px;height:34px;">
+                  <option value="chat">在线（绿点）</option>
+                  <option value="away">离开（黄点）</option>
+                  <option value="dnd">游戏中（红点）</option>
+                  <option value="offline">隐身离线</option>
+                </select>
+                <select id="lcu-tier" class="input" style="flex:1;min-width:110px;height:34px;">
+                  <option value="NONE">段位：不修改</option>
+                  <option value="CHALLENGER">最强王者</option>
+                  <option value="GRANDMASTER">傲世宗师</option>
+                  <option value="MASTER">超凡大师</option>
+                  <option value="DIAMOND">璀璨钻石</option>
+                  <option value="EMERALD">流光翡翠</option>
+                </select>
+                <select id="lcu-fake-hours" class="input" style="flex:1;min-width:120px;height:34px;" onchange="state.lcuFakeHours=this.value">
+                  <option value="0" ${String(state.lcuFakeHours) === "0" ? "selected" : ""}>挂机整活：关闭</option>
+                  <option value="12" ${String(state.lcuFakeHours) === "12" ? "selected" : ""}>游戏中 12 小时</option>
+                  <option value="99" ${String(state.lcuFakeHours) === "99" ? "selected" : ""}>游戏中 99 小时</option>
+                  <option value="999" ${String(state.lcuFakeHours) === "999" ? "selected" : ""}>游戏中 999 小时</option>
+                </select>
+                <input id="lcu-status-msg" class="input" style="flex:1.2;min-width:130px;height:34px;" placeholder="自定义签名（可留空）" />
+                <button class="btn btn-accent" style="height:34px;" onclick="applyPresenceState()">应用</button>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06);">
+            <div>
+              <div style="font-size:13px;font-weight:700;color:var(--gold-bright);">客户端急救 · 热重启 UX</div>
+              <div style="font-size:11.5px;color:var(--dim);">客户端白屏、商城加载不出或房间卡死时一键重启界面（不掉登录、不退房间）</div>
+            </div>
+            <button class="btn btn-gold btn-sm" onclick="doRestartClientUx()">热重启客户端 UX</button>
+          </div>
+        ` : (state.settingsLcuTab === "fun" ? `
+          <div class="settings-lcu-grid">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span style="font-size:12.5px;color:var(--dim);">三连相同成就勋章（突破客户端不可重复限制）</span>
+                <button class="btn btn-xs" onclick="loadLcuChallenges(true)">刷新勋章</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <select id="lcu-challenge-sel" class="input" style="flex:1.4;min-width:160px;height:34px;" onchange="state.lcuSelectedChallengeId=this.value">
+                  ${(state.lcuChallenges || []).length
+                    ? state.lcuChallenges.map((t) => `<option value="${t.id}" ${String(state.lcuSelectedChallengeId) === String(t.id) ? "selected" : ""}>[${esc(t.level)}] ${esc(t.name)} (${t.id})</option>`).join("")
+                    : `<option value="">点击「刷新勋章」读取已解锁勋章…</option>`}
+                </select>
+                <button class="btn btn-gold btn-sm" style="height:34px;" onclick="applyTripleChallenge()">三连佩戴</button>
+                <button class="btn btn-sm" style="height:34px;color:var(--bad);" onclick="clearChallengeTokens()">清空勋章</button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:12.5px;color:var(--dim);">经典 / 隐藏头像 ID 切换（0~28 为全账号可用经典老头像）</div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <div class="seg-pills">
+                  ${[[0, "0 经典"], [1, "1 树苗"], [7, "7 老版"], [10, "10"], [23, "23"], [29, "29"]].map(([id, lbl]) =>
+                    `<button type="button" class="seg-pill ${Number(state.lcuIconIdInput) === id ? "active" : ""}" onclick="applyProfileIcon(${id})">${lbl}</button>`
+                  ).join("")}
+                </div>
+                <input id="lcu-icon-id" type="number" min="0" class="input" style="width:108px;height:34px;" value="${esc(state.lcuIconIdInput)}" placeholder="头像 ID" oninput="state.lcuIconIdInput=this.value" />
+                <button class="btn btn-accent btn-sm" style="height:34px;" onclick="applyProfileIcon()">应用头像</button>
+              </div>
+            </div>
+          </div>
+        ` : `
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <input id="lcu-preset-name" class="input" style="flex:1;min-width:200px;max-width:340px;height:34px;" value="${esc(state.lcuPresetName)}" placeholder="输入预设名（如：大号主力键位）" oninput="state.lcuPresetName=this.value" />
+              <button class="btn btn-accent btn-sm" style="height:34px;" onclick="saveLcuSettingsPreset()">保存当前号键位与设置</button>
+              <button class="btn btn-sm" style="height:34px;" onclick="loadLcuSettingsPresets(true)">刷新列表</button>
+            </div>
+            <div class="lcu-preset-list">
+              ${(state.lcuPresets || []).length ? state.lcuPresets.map((p) => {
+                const t = p.savedAt ? new Date(p.savedAt * 1000).toLocaleString("zh-CN", { hour12: false }) : "";
+                return `
+                  <div class="lcu-preset-row">
+                    <div>
+                      <div style="font-size:13px;font-weight:700;color:var(--gold-bright);">${esc(p.name)}</div>
+                      <div style="font-size:11px;color:var(--dim);">${esc(t)}${p.hasGame ? " · 游戏设置" : ""}${p.hasInput ? " · 按键设置" : ""}</div>
+                    </div>
+                    <div class="toolbar">
+                      <button class="btn btn-gold btn-xs" onclick="applyLcuSettingsPreset(decodeURIComponent('${encodeURIComponent(p.id)}'))">一键套用到当前号</button>
+                      <button class="btn btn-xs" style="color:var(--bad);" onclick="deleteLcuSettingsPreset(decodeURIComponent('${encodeURIComponent(p.id)}'))">删除</button>
+                    </div>
+                  </div>
+                `;
+              }).join("") : `<div style="font-size:12px;color:var(--dim);padding:10px 0;">暂无已保存的键位预设。登录你的大号后点击「保存当前号键位与设置」，切换小号即可一键还原。</div>`}
+            </div>
+          </div>
+        `)}
       </div>
     </div>
   `;
@@ -3710,21 +3993,21 @@ const LOBBY_SPECIAL_PRESETS = [
 ];
 
 const LOBBY_QUEUE_PRESETS = [
-  { id: 2400, name: "海克斯大乱斗", sub: "Queue 2400 · 核心推荐", featured: true },
-  { id: 450, name: "极地大乱斗", sub: "Queue 450 · 嚎哭深渊", featured: false },
-  { id: 420, name: "单双排位", sub: "Queue 420 · 召唤师峡谷", featured: false },
-  { id: 440, name: "灵活组排", sub: "Queue 440 · 召唤师峡谷", featured: false },
-  { id: 430, name: "匹配模式", sub: "Queue 430 · 召唤师峡谷", featured: false },
-  { id: 480, name: "快速模式", sub: "Queue 480 · 快速匹配", featured: false },
-  { id: 1700, name: "斗魂竞技场", sub: "Queue 1700 · 2v2v2v2", featured: false },
-  { id: 900, name: "无限乱斗", sub: "Queue 900 · 娱乐模式", featured: false },
-  { id: 1900, name: "无限火力", sub: "Queue 1900 · 自选火力", featured: false },
-  { id: 1090, name: "云顶匹配", sub: "Queue 1090 · 云顶之弈", featured: false },
-  { id: 1100, name: "云顶排位", sub: "Queue 1100 · 云顶之弈", featured: false },
-  { id: 1160, name: "云顶双人", sub: "Queue 1160 · 双人作战", featured: false },
-  { id: 870, name: "人机·入门", sub: "Queue 870 · 合作对抗", featured: false },
-  { id: 880, name: "人机·新手", sub: "Queue 880 · 合作对抗", featured: false },
-  { id: 890, name: "人机·一般", sub: "Queue 890 · 合作对抗", featured: false },
+  { id: 2400, name: "海克斯大乱斗" },
+  { id: 450, name: "极地大乱斗" },
+  { id: 420, name: "单双排位" },
+  { id: 440, name: "灵活组排" },
+  { id: 430, name: "匹配模式" },
+  { id: 480, name: "快速模式" },
+  { id: 1700, name: "斗魂竞技场" },
+  { id: 900, name: "无限乱斗" },
+  { id: 1900, name: "无限火力" },
+  { id: 1090, name: "云顶匹配" },
+  { id: 1100, name: "云顶排位" },
+  { id: 1160, name: "云顶双人" },
+  { id: 870, name: "人机·入门" },
+  { id: 880, name: "人机·新手" },
+  { id: 890, name: "人机·一般" },
 ];
 
 const LOBBY_PHASE_CN = {
@@ -3741,6 +4024,24 @@ const LOBBY_PHASE_CN = {
   EndOfGame: "对局已结束",
 };
 
+const LOBBY_GROUP_STYLES = {
+  aram: { label: "大乱斗", icon: "snow" },
+  sr: { label: "召唤师峡谷", icon: "swords" },
+  fun: { label: "娱乐轮换", icon: "flame" },
+  tft: { label: "云顶之弈", icon: "star" },
+  bot: { label: "人机对抗", icon: "bot" },
+  other: { label: "其他模式", icon: "bolt" },
+};
+
+const LOBBY_POSITIONS = [
+  { key: "TOP", label: "上单" },
+  { key: "JUNGLE", label: "打野" },
+  { key: "MIDDLE", label: "中路" },
+  { key: "BOTTOM", label: "下路" },
+  { key: "UTILITY", label: "辅助" },
+  { key: "FILL", label: "补位" },
+];
+
 function _queueNameById(qid) {
   if (!qid) return "";
   const all = [...(state.lobbyQueues?.available || []), ...(state.lobbyQueues?.unavailable || [])];
@@ -3750,15 +4051,102 @@ function _queueNameById(qid) {
   return p ? p.name : `队列 ${qid}`;
 }
 
+function _mapNameById(mid) {
+  const n = Number(mid);
+  if (!n) return "未知地图";
+  if (state.lobbyMaps && state.lobbyMaps[n]) return state.lobbyMaps[n];
+  if (n === 11) return "召唤师峡谷";
+  if (n === 12) return "嚎哭深渊";
+  if (n === 21) return "极限闪击";
+  if (n === 22) return "云顶之弈";
+  if (n === 30) return "斗魂竞技场";
+  if (n === 33) return "无尽狂潮";
+  return `地图 ${n}`;
+}
+
+function _posLabel(pos) {
+  const k = String(pos || "").toUpperCase();
+  const hit = LOBBY_POSITIONS.find((x) => x.key === k);
+  return hit ? hit.label : "";
+}
+
+function resetLobbyState(clearState = false) {
+  state.lobbyFetchEpoch += 1;
+  state.lobbyQueues = { available: [], unavailable: [], availableIds: [], groups: [], maps: {} };
+  state.lobbyQueuesLoaded = false;
+  state.lobbyQueuesLoading = false;
+  state.lobbyQueuesFetchedAt = 0;
+  state.lobbyQueuesError = "";
+  state.lobbyBusyKey = "";
+  state.lobbyMaps = {};
+  state.lobbyBots = [];
+  state.lobbyBotsFromLcu = false;
+  state.lobbyFriends = [];
+  state.lobbyFriendsLoaded = false;
+  state.lobbyFriendsLoading = false;
+  state.lobbyFriendsError = "";
+  state.lobbySelectedFriends = [];
+  if (clearState) state.lobbyState = null;
+}
+
+function _syncLobbyView() {
+  if (state.tab !== "lobby") return;
+  const liveCard = document.getElementById("lobby-live-card");
+  if (liveCard) liveCard.innerHTML = renderLobbyLiveHtml(state.lobbyState);
+  const syncPill = document.getElementById("lobby-sync-pill");
+  if (syncPill) syncPill.outerHTML = renderLobbySyncPillHtml();
+  const catBar = document.getElementById("lobby-category-bar");
+  if (catBar) catBar.innerHTML = renderLobbyCategoryBarHtml();
+  const modesBox = document.getElementById("lobby-modes-container");
+  if (modesBox) modesBox.innerHTML = renderLobbyModesHtml();
+  const mapSel = document.getElementById("lobby-custom-map");
+  if (mapSel) {
+    const curVal = Number(state.lobbyCustom.mapId);
+    mapSel.innerHTML = _renderCustomMapOptionsHtml(curVal);
+  }
+  const botSel = document.getElementById("lobby-bot-champ");
+  if (botSel && (state.lobbyBots || []).length) {
+    botSel.innerHTML = state.lobbyBots.map((b) => `<option value="${b.id}" ${Number(state.lobbyBotChampId) === Number(b.id) ? "selected" : ""}>${esc(b.name)} (${b.id})</option>`).join("");
+  }
+  const botHint = document.getElementById("lobby-bot-count");
+  if (botHint) {
+    botHint.textContent = state.lobbyBotsFromLcu ? `LCU 可用 ${state.lobbyBots.length} 位` : "基础人机列表";
+  }
+}
+
+function renderLobbySyncPillHtml() {
+  const connected = !!(state.lobbyState ? state.lobbyState.connected : state.lcu.connected);
+  if (state.lobbyQueuesLoading) {
+    return `<span id="lobby-sync-pill" class="lobby-sync-pill is-loading"><span class="sync-dot"></span><span>正在实时拉取大区队列…</span></span>`;
+  }
+  if (!connected) {
+    return `<span id="lobby-sync-pill" class="lobby-sync-pill is-offline"><span class="sync-dot"></span><span>客户端未连接</span></span>`;
+  }
+  if (state.lobbyQueuesError && !state.lobbyQueuesLoaded) {
+    return `<span id="lobby-sync-pill" class="lobby-sync-pill is-err"><span class="sync-dot"></span><span>拉取失败</span></span>`;
+  }
+  if (state.lobbyQueuesLoaded) {
+    const av = (state.lobbyQueues?.available || []).length;
+    const tot = Number(state.lobbyQueues?.totalCount || (av + (state.lobbyQueues?.unavailable || []).length));
+    const ts = state.lobbyQueuesFetchedAt ? new Date(state.lobbyQueuesFetchedAt) : null;
+    const hhmm = ts ? `${String(ts.getHours()).padStart(2, "0")}:${String(ts.getMinutes()).padStart(2, "0")}:${String(ts.getSeconds()).padStart(2, "0")}` : "";
+    return `<span id="lobby-sync-pill" class="lobby-sync-pill is-live" title="上次实时同步：${hhmm}"><span class="sync-dot"></span><span>实时同步 · ${av}/${tot} 可用${hhmm ? ` · ${hhmm}` : ""}</span></span>`;
+  }
+  return `<span id="lobby-sync-pill" class="lobby-sync-pill"><span class="sync-dot"></span><span>等待同步队列</span></span>`;
+}
+
 function renderLobbyLiveHtml(st) {
   if (!st || !st.connected) {
     return `
-      <div class="lobby-live-bar" style="border-color:rgba(232,184,75,0.35);">
-        <div>
-          <div style="font-weight:700;color:var(--warn);">客户端未连接</div>
-          <div style="font-size:12px;color:var(--dim);">请先启动英雄联盟客户端并登录，工具将自动通过 LCU 本地接口连接。</div>
+      <div class="lobby-hero-idle is-offline">
+        <div class="lobby-hero-left">
+          <div class="lobby-hero-emblem is-warn">${uiIcon("warn", 18)}</div>
+          <div>
+            <div class="lobby-hero-title">客户端未连接</div>
+            <div class="lobby-hero-sub">请先启动英雄联盟客户端并登录，工具将自动实时拉取当前大区开放模式与房间状态。</div>
+          </div>
         </div>
-        <button class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="reconnectGlobalLcu()">重新检测</button>
+        <button class="btn btn-sm btn-gold" onclick="reconnectGlobalLcu()">${uiIcon("refresh", 13)} 检测客户端</button>
       </div>
     `;
   }
@@ -3769,83 +4157,168 @@ function renderLobbyLiveHtml(st) {
 
   if (!st.inLobby || !st.lobby) {
     return `
-      <div class="lobby-live-bar">
-        <div>
-          <div style="font-weight:700;color:var(--gold-bright);">当前未在房间中 <span class="pill" style="margin-left:6px;padding:1px 8px;font-size:11px;">${esc(phaseLabel)}</span></div>
-          <div style="font-size:12px;color:var(--dim);margin-top:2px;">点击下方任意模式即可一键创建房间，或在左侧配置 5v5 训练模式 / 自定义对局。</div>
+      <div class="lobby-hero-idle">
+        <div class="lobby-hero-left">
+          <div class="lobby-hero-emblem">${uiIcon("shield", 18)}</div>
+          <div>
+            <div class="lobby-hero-title">当前未在房间中 <span class="pill" style="margin-left:6px;padding:1px 9px;font-size:11px;">${esc(phaseLabel)}</span></div>
+            <div class="lobby-hero-sub">从下方实时开放的队列卡片中点击即可一键建房，或切换「自定义与训练」配置 5v5 训练营。</div>
+          </div>
         </div>
         <div class="toolbar">
-          ${inEndgame ? `<button class="btn btn-accent" style="height:30px;padding:0 12px;font-size:12px;" onclick="doLobbyAction('play_again')">一键再来一局</button>` : ""}
-          <button class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="refreshLobbyData(true)">刷新状态</button>
+          ${inEndgame ? `<button class="btn btn-sm btn-accent" onclick="doLobbyAction('play_again')">${uiIcon("play", 12)} 一键再来一局</button>` : ""}
+          <button class="btn btn-sm" onclick="refreshLobbyData(false)">${uiIcon("refresh", 12)} 刷新状态</button>
         </div>
       </div>
     `;
   }
 
   const lb = st.lobby;
-  const mapText = Number(lb.mapId) === 12 ? "嚎哭深渊" : Number(lb.mapId) === 11 ? "召唤师峡谷" : `地图 ${lb.mapId || "-"}`;
+  const mapText = _mapNameById(lb.mapId);
   const title = lb.isCustom
     ? `${lb.lobbyName || "自定义房间"}`
     : `${_queueNameById(lb.queueId) || lb.gameMode || "匹配房间"}`;
-  const subParts = [
-    lb.isCustom ? `自定义 (${lb.gameMode || "CLASSIC"})` : `Queue ${lb.queueId || "-"}`,
-    mapText,
-    lb.isCustom ? `${(lb.team100 || []).length}v${(lb.team200 || []).length} (上限 ${lb.maxTeamSize || 5}v${lb.maxTeamSize || 5})` : `${(lb.members || []).length} 名成员`,
-  ];
+  const isLeader = !!(lb.localMember && lb.localMember.isLeader);
+  const partyOpen = String(lb.partyType || "").toLowerCase() === "open";
+  const maxSlots = Math.min(8, Math.max(1, Number(lb.maxLobbySize || (lb.isCustom ? (lb.maxTeamSize || 5) * 2 : 5))));
+  const members = lb.members || [];
+  const isSearching = phase === "Matchmaking";
 
   const renderMemberChip = (m, allowDel) => `
     <span class="lobby-member-chip ${m.isBot ? "bot" : ""}">
       <span style="display:inline-flex;align-items:center;gap:4px;">${m.isLeader ? uiIcon("crown", 12) : ""}${m.isBot ? uiIcon("bot", 12) : ""}${esc(m.summonerName || m.summonerInternalName || "玩家")}</span>
-      ${allowDel && m.isBot && m.summonerInternalName ? `<button class="chip-del" title="移除人机" onclick="removeBotFromLobby('${esc(m.summonerInternalName)}')">×</button>` : ""}
+      ${allowDel && m.isBot && m.summonerInternalName ? `<button class="chip-del" title="移除人机" onclick="removeBotFromLobby(decodeURIComponent('${encodeURIComponent(m.summonerInternalName)}'))">×</button>` : ""}
     </span>
   `;
 
-  return `
-    <div class="lobby-live-bar">
-      <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:15px;font-weight:700;color:var(--gold-bright);">${esc(title)}</span>
-          <span class="pill ok" style="padding:1px 8px;font-size:11px;">${esc(phaseLabel)}</span>
+  const renderPositionBar = () => {
+    if (lb.isCustom || !lb.showPositionSelector) return "";
+    const cur1 = String((lb.localMember && lb.localMember.firstPositionPreference) || "FILL").toUpperCase();
+    const cur2 = String((lb.localMember && lb.localMember.secondPositionPreference) || "FILL").toUpperCase();
+    return `
+      <div class="lobby-pos-bar">
+        <div class="lobby-pos-group">
+          <span class="lobby-pos-lbl">主选分路</span>
+          <div class="seg-pills">
+            ${LOBBY_POSITIONS.map((p) => `<button type="button" class="seg-pill ${cur1 === p.key ? "active" : ""}" onclick="setLobbyPosition('first','${p.key}')">${p.label}</button>`).join("")}
+          </div>
         </div>
-        <div style="font-size:12px;color:var(--dim);margin-top:2px;">${esc(subParts.join(" · "))}</div>
+        <div class="lobby-pos-group">
+          <span class="lobby-pos-lbl">次选分路</span>
+          <div class="seg-pills">
+            ${LOBBY_POSITIONS.map((p) => `<button type="button" class="seg-pill ${cur2 === p.key ? "active" : ""}" onclick="setLobbyPosition('second','${p.key}')">${p.label}</button>`).join("")}
+          </div>
+        </div>
       </div>
-      <div class="toolbar">
-        ${lb.isCustom ? `
-          <button class="btn" style="height:30px;padding:0 11px;font-size:12px;" onclick="doLobbyAction('switch_teams')">切换阵营</button>
-          <button class="btn btn-accent" style="height:30px;padding:0 12px;font-size:12px;" onclick="doLobbyAction('start_champ_select')">开始选人</button>
-        ` : (phase === "Matchmaking"
-          ? `<button class="btn" style="height:30px;padding:0 12px;font-size:12px;color:var(--warn);" onclick="doLobbyAction('cancel_search')">取消匹配</button>`
-          : `<button class="btn btn-accent" style="height:30px;padding:0 12px;font-size:12px;" onclick="doLobbyAction('search')">开始匹配</button>`
-        )}
-        <button class="btn" style="height:30px;padding:0 11px;font-size:12px;color:var(--bad);" onclick="doLeaveLobby()">退出房间</button>
+    `;
+  };
+
+  const renderMatchmakingSlots = () => {
+    const emptyCount = Math.max(0, maxSlots - members.length);
+    return `
+      <div class="lobby-slot-grid">
+        ${members.map((m) => {
+          const p1 = _posLabel(m.firstPositionPreference);
+          const p2 = _posLabel(m.secondPositionPreference);
+          return `
+            <div class="lobby-slot-card ${m.isLeader ? "is-leader" : ""}">
+              <div class="slot-head">
+                <span class="slot-name">${m.isLeader ? uiIcon("crown", 12) : uiIcon("users", 12)} <span>${esc(m.summonerName || m.summonerInternalName || "玩家")}</span></span>
+                <span class="slot-badge ${m.ready ? "is-ready" : ""}">${m.isLeader ? "房主" : (m.ready ? "已准备" : "等待中")}</span>
+              </div>
+              ${(p1 || p2) ? `<div class="slot-pos">${esc([p1, p2].filter(Boolean).join(" / "))}</div>` : `<div class="slot-pos">${esc(mapText)}</div>`}
+            </div>
+          `;
+        }).join("")}
+        ${Array.from({ length: emptyCount }, (_, idx) => `
+          <div class="lobby-slot-empty">
+            <span>空位 ${members.length + idx + 1}</span>
+          </div>
+        `).join("")}
       </div>
-    </div>
-    ${lb.isCustom ? `
+    `;
+  };
+
+  const renderCustomTeams = () => {
+    const t100 = lb.team100 || [];
+    const t200 = lb.team200 || [];
+    const maxT = Math.max(1, Number(lb.maxTeamSize || 5));
+    const hasBots = [...t100, ...t200].some((m) => m.isBot);
+    return `
       <div class="lobby-teams">
         <div class="lobby-team blue">
           <div class="lobby-team-head">
-            <span style="color:var(--blue);">蓝队 (${(lb.team100 || []).length}/${lb.maxTeamSize || 5})</span>
-            <button class="btn" style="height:24px;padding:0 8px;font-size:11px;" onclick="fillBotsSide('100')">补满蓝队</button>
+            <span style="color:var(--blue);">蓝队 (${t100.length}/${maxT})</span>
+            <button class="btn btn-xs" onclick="fillBotsSide('100')">补满蓝队</button>
           </div>
           <div class="lobby-member-list">
-            ${(lb.team100 || []).length ? lb.team100.map((m) => renderMemberChip(m, true)).join("") : `<span style="font-size:12px;color:var(--mute);">暂无成员</span>`}
+            ${t100.length ? t100.map((m) => renderMemberChip(m, true)).join("") : `<span style="font-size:12px;color:var(--mute);">暂无成员</span>`}
           </div>
         </div>
         <div class="lobby-team red">
           <div class="lobby-team-head">
-            <span style="color:var(--red);">红队 (${(lb.team200 || []).length}/${lb.maxTeamSize || 5})</span>
-            <button class="btn" style="height:24px;padding:0 8px;font-size:11px;" onclick="fillBotsSide('200')">补满红队</button>
+            <span style="color:var(--red);">红队 (${t200.length}/${maxT})</span>
+            <button class="btn btn-xs" onclick="fillBotsSide('200')">补满红队</button>
           </div>
           <div class="lobby-member-list">
-            ${(lb.team200 || []).length ? lb.team200.map((m) => renderMemberChip(m, true)).join("") : `<span style="font-size:12px;color:var(--mute);">暂无成员</span>`}
+            ${t200.length ? t200.map((m) => renderMemberChip(m, true)).join("") : `<span style="font-size:12px;color:var(--mute);">暂无成员</span>`}
           </div>
         </div>
       </div>
-    ` : `
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">
-        ${(lb.members || []).map((m) => renderMemberChip(m, false)).join("")}
+      <div class="lobby-team-foot">
+        <span class="lobby-team-tip">人机陪练仅支持召唤师峡谷 (Map 11) 自定义与 5v5 训练模式</span>
+        <div class="toolbar">
+          <button class="btn btn-xs btn-gold" onclick="fillBotsSide('both')">一键补满 5v5</button>
+          ${hasBots ? `<button class="btn btn-xs" style="color:var(--bad);" onclick="clearBotsSide('both')">${uiIcon("trash", 11)} 清空人机</button>` : ""}
+        </div>
       </div>
-    `}
+    `;
+  };
+
+  return `
+    <div class="lobby-hero-active ${isSearching ? "is-searching" : ""}">
+      <div class="lobby-hero-top">
+        <div class="lobby-hero-left">
+          <div class="lobby-hero-emblem is-active">${uiIcon(lb.isCustom ? "swords" : "play", 18)}</div>
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="lobby-hero-title">${esc(title)}</span>
+              <span class="pill ${isSearching ? "warn" : "ok"}" style="padding:1px 9px;font-size:11px;">${isSearching ? `<span class="pulse-dot"></span>` : ""}${esc(phaseLabel)}</span>
+            </div>
+            <div class="lobby-meta-row">
+              <span class="lobby-meta-chip">${esc(lb.isCustom ? `自定义 · ${lb.gameMode || "CLASSIC"}` : `队列 ${lb.queueId || "-"}`)}</span>
+              <span class="lobby-meta-chip">${esc(mapText)}</span>
+              <span class="lobby-meta-chip">${lb.isCustom ? `${(lb.team100 || []).length}v${(lb.team200 || []).length} (上限 ${lb.maxTeamSize || 5}v${lb.maxTeamSize || 5})` : `${members.length}/${maxSlots} 人`}</span>
+              ${!lb.isCustom && lb.partyType ? `
+                <button type="button" class="lobby-meta-chip is-btn" ${isLeader ? `onclick="toggleLobbyPartyType()"` : "disabled"} title="${isLeader ? "点击切换房间公开/仅限邀请" : "仅房主可切换"}">
+                  ${uiIcon(partyOpen ? "unlock" : "lock", 11)}
+                  <span>${partyOpen ? "公开房间" : "仅限邀请"}</span>
+                </button>
+              ` : ""}
+            </div>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="btn btn-sm" onclick="setLobbySubTab('friends')">${uiIcon("users", 12)} 拉好友</button>
+          ${lb.isCustom ? `
+            <button class="btn btn-sm" onclick="doLobbyAction('switch_teams')">切换阵营</button>
+            <button class="btn btn-sm btn-accent" onclick="doLobbyAction('start_champ_select')">${uiIcon("play", 12)} 开始选人</button>
+          ` : (isSearching
+            ? `<button class="btn btn-sm" style="color:var(--warn);border-color:rgba(232,184,75,0.45);" onclick="doLobbyAction('cancel_search')">取消匹配</button>`
+            : `<button class="btn btn-sm btn-accent" onclick="doLobbyAction('search')">${uiIcon("play", 12)} 开始匹配</button>`
+          )}
+          <button class="btn btn-sm" style="color:var(--bad);" onclick="doLeaveLobby()">退出房间</button>
+        </div>
+      </div>
+      ${(lb.restrictions && lb.restrictions.length) ? `
+        <div class="lobby-restrict-bar">
+          ${uiIcon("warn", 13)}
+          <span>当前房间限制：${esc(lb.restrictions.join(" · "))}</span>
+        </div>
+      ` : ""}
+      ${renderPositionBar()}
+      ${lb.isCustom ? renderCustomTeams() : renderMatchmakingSlots()}
+    </div>
   `;
 }
 
@@ -3857,17 +4330,68 @@ async function refreshLobbyLiveOnly() {
       state.lobbyState = r;
       const card = document.getElementById("lobby-live-card");
       if (card) card.innerHTML = renderLobbyLiveHtml(r);
+      const modesBox = document.getElementById("lobby-modes-container");
+      if (modesBox && state.lobbySubTab === "matchmaking") {
+        modesBox.innerHTML = renderLobbyModesHtml();
+      }
     }
   } catch (_) {}
 }
 
+async function fetchLobbyQueues(force = false) {
+  if (!api()) return;
+  if (state.lobbyQueuesLoading && !force) return;
+  const epoch = state.lobbyFetchEpoch;
+  state.lobbyQueuesLoading = true;
+  state.lobbyQueuesError = "";
+  _syncLobbyView();
+  try {
+    const qRes = await api().lcu_get_queues();
+    if (epoch !== state.lobbyFetchEpoch) return;
+    if (qRes && qRes.ok) {
+      state.lobbyQueues = qRes;
+      state.lobbyQueuesLoaded = true;
+      state.lobbyQueuesFetchedAt = Date.now();
+      state.lobbyQueuesError = "";
+      state.lobbyMaps = qRes.maps || {};
+    } else {
+      state.lobbyQueuesError = (qRes && qRes.error) || "获取大区队列失败";
+    }
+  } catch (e) {
+    if (epoch !== state.lobbyFetchEpoch) return;
+    state.lobbyQueuesError = (e && e.message) || "获取大区队列失败";
+  } finally {
+    if (epoch === state.lobbyFetchEpoch) {
+      state.lobbyQueuesLoading = false;
+      _syncLobbyView();
+    }
+  }
+}
+
+async function ensureLobbyFresh(forceQueues = false) {
+  if (!api()) return;
+  const age = Date.now() - (state.lobbyQueuesFetchedAt || 0);
+  const needQueues = forceQueues || !state.lobbyQueuesLoaded || age > 30000;
+  await refreshLobbyData(needQueues);
+}
+
 async function refreshLobbyData(forceQueues = false) {
   if (!api()) return;
+  const epoch = state.lobbyFetchEpoch;
   try {
-    const [stRes, botsRes] = await Promise.all([
+    const tasks = [
       api().lcu_get_lobby_state(),
       api().lcu_get_available_bots(),
-    ]);
+    ];
+    if (forceQueues || !state.lobbyQueuesLoaded) {
+      state.lobbyQueuesLoading = true;
+      state.lobbyQueuesError = "";
+      _syncLobbyView();
+      tasks.push(api().lcu_get_queues());
+    }
+    const [stRes, botsRes, qRes] = await Promise.all(tasks);
+    if (epoch !== state.lobbyFetchEpoch) return;
+
     if (stRes && stRes.ok) state.lobbyState = stRes;
     if (botsRes && botsRes.ok) {
       state.lobbyBots = botsRes.bots || [];
@@ -3876,39 +4400,519 @@ async function refreshLobbyData(forceQueues = false) {
         state.lobbyBotChampId = Number(state.lobbyBots[0].id);
       }
     }
-    if (forceQueues || !state.lobbyQueuesLoaded) {
-      const qRes = await api().lcu_get_queues();
+    if (qRes !== undefined) {
+      state.lobbyQueuesLoading = false;
       if (qRes && qRes.ok) {
         state.lobbyQueues = qRes;
         state.lobbyQueuesLoaded = true;
+        state.lobbyQueuesFetchedAt = Date.now();
+        state.lobbyQueuesError = "";
+        state.lobbyMaps = qRes.maps || {};
+      } else {
+        state.lobbyQueuesError = (qRes && qRes.error) || "获取大区队列失败";
       }
     }
-  } catch (_) {}
-  if (state.tab === "lobby") renderTab();
+  } catch (_) {
+    state.lobbyQueuesLoading = false;
+  }
+  if (state.tab === "lobby") _syncLobbyView();
 }
 
-function renderLobbyQueueOptionsHtml() {
+function setLobbySubTab(sub) {
+  state.lobbySubTab = ["matchmaking", "custom", "friends"].includes(sub) ? sub : "matchmaking";
+  renderTab();
+  if (state.lobbySubTab === "friends" && !state.lobbyFriendsLoaded && !state.lobbyFriendsLoading) {
+    loadLobbyFriends(false);
+  }
+}
+
+async function loadLobbyFriends(force = false) {
+  if (!api()) return;
+  if (state.lobbyFriendsLoading || (!force && state.lobbyFriendsLoaded)) return;
+  state.lobbyFriendsLoading = true;
+  state.lobbyFriendsError = "";
+  if (state.tab === "lobby" && state.lobbySubTab === "friends") renderTab();
+  try {
+    const r = await api().lcu_get_friends();
+    if (r && r.ok) {
+      state.lobbyFriends = r.friends || [];
+      state.lobbyFriendsLoaded = true;
+      state.lobbyFriendsError = "";
+    } else {
+      state.lobbyFriendsError = (r && r.error) || "读取好友列表失败";
+    }
+  } catch (e) {
+    state.lobbyFriendsError = (e && e.message) || "读取好友列表失败";
+  } finally {
+    state.lobbyFriendsLoading = false;
+    if (state.tab === "lobby" && state.lobbySubTab === "friends") renderTab();
+  }
+}
+
+function setLobbyFriendFilter(f) {
+  state.lobbyFriendFilter = f || "online";
+  if (state.tab === "lobby" && state.lobbySubTab === "friends") renderTab();
+}
+
+function onLobbyFriendSearch(val) {
+  state.lobbyFriendSearch = val || "";
+  const wrap = document.getElementById("lobby-friend-list-wrap");
+  if (wrap) wrap.innerHTML = _renderLobbyFriendCardsHtml();
+}
+
+function toggleFriendSelect(sid) {
+  const id = Number(sid);
+  if (!id) return;
+  const arr = state.lobbySelectedFriends || [];
+  const idx = arr.indexOf(id);
+  if (idx >= 0) arr.splice(idx, 1);
+  else arr.push(id);
+  state.lobbySelectedFriends = arr;
+  if (state.tab === "lobby" && state.lobbySubTab === "friends") renderTab();
+}
+
+async function inviteSingleFriend(sid, name) {
+  if (!api() || !sid) return;
+  const r = await api().lcu_invite_friends([Number(sid)]);
+  if (r && r.ok) showToast(`已向 ${name || sid} 发送房间邀请`);
+  else showToast((r && r.error) || "发送邀请失败（请先创建房间）");
+}
+
+async function inviteSelectedFriends() {
+  if (!api()) return;
+  const ids = (state.lobbySelectedFriends || []).filter((x) => Number(x) > 0);
+  if (!ids.length) { showToast("请先勾选要邀请的在线好友"); return; }
+  const r = await api().lcu_invite_friends(ids);
+  if (r && r.ok) {
+    showToast(`已向 ${r.invitedCount || ids.length} 位好友批量发送房间邀请`);
+    state.lobbySelectedFriends = [];
+    if (state.tab === "lobby" && state.lobbySubTab === "friends") renderTab();
+  } else {
+    showToast((r && r.error) || "批量邀请失败（请先创建房间）");
+  }
+}
+
+async function spectateFriend(puuid, qtype, name) {
+  if (!api() || !puuid) return;
+  const r = await api().lcu_spectate_player(puuid, qtype || "");
+  if (r && r.ok) showToast(`已拉起观战：${name || "好友"}`);
+  else showToast((r && r.error) || "拉起观战失败");
+}
+
+function _renderLobbyFriendCardsHtml() {
+  if (state.lobbyFriendsLoading && !state.lobbyFriendsLoaded) {
+    return `<div class="lobby-empty-state"><div class="empty-title">正在读取好友列表…</div></div>`;
+  }
+  if (state.lobbyFriendsError && !state.lobbyFriendsLoaded) {
+    return `<div class="lobby-empty-state"><div class="empty-title">无法读取好友列表</div><div class="empty-sub">${esc(state.lobbyFriendsError)}</div><button class="btn btn-accent btn-sm" onclick="loadLobbyFriends(true)">重试</button></div>`;
+  }
+  const kw = String(state.lobbyFriendSearch || "").trim().toLowerCase();
+  const mode = state.lobbyFriendFilter || "online";
+  const all = state.lobbyFriends || [];
+  const list = all.filter((f) => {
+    if (mode === "online" && !f.isOnline) return false;
+    if (mode === "ingame" && !f.canSpectate) return false;
+    if (kw && !String(f.name || "").toLowerCase().includes(kw) && !String(f.statusMessage || "").toLowerCase().includes(kw)) return false;
+    return true;
+  });
+
+  if (!list.length) {
+    return `<div class="lobby-empty-state"><div class="empty-title">暂无符合条件的好友</div><div class="empty-sub">可切换筛选条件或点击「刷新好友」重新获取在线状态。</div></div>`;
+  }
+
+  const inLobby = !!(state.lobbyState && state.lobbyState.inLobby);
+  const selected = new Set((state.lobbySelectedFriends || []).map(Number));
+  const availLabel = { chat: "在线空闲", dnd: "对局 / 房间中", away: "离开", mobile: "掌盟在线", offline: "离线" };
+
+  return `
+    <div class="lobby-friend-grid">
+      ${list.map((f) => {
+        const sid = Number(f.summonerId || 0);
+        const isSel = sid > 0 && selected.has(sid);
+        const stText = f.canSpectate ? "游戏中（可观战）" : (availLabel[f.availability] || f.availability || "离线");
+        const encName = encodeURIComponent(f.name || "");
+        const encPuuid = encodeURIComponent(f.puuid || "");
+        const encQtype = encodeURIComponent(f.gameQueueType || "");
+        return `
+          <div class="lobby-friend-card ${isSel ? "is-selected" : ""} ${!f.isOnline ? "is-offline" : ""}" onclick="${sid > 0 && f.isOnline ? `toggleFriendSelect(${sid})` : ""}">
+            <div class="friend-left">
+              <span class="friend-dot av-${esc(f.availability || "offline")}"></span>
+              <div style="min-width:0;">
+                <div class="friend-name">${esc(f.name || "未知好友")}</div>
+                <div class="friend-sub">${esc(stText)}${f.statusMessage ? ` · ${esc(f.statusMessage)}` : ""}</div>
+              </div>
+            </div>
+            <div class="toolbar" onclick="event.stopPropagation()">
+              ${f.canSpectate ? `<button type="button" class="btn btn-xs btn-gold" onclick="spectateFriend(decodeURIComponent('${encPuuid}'),decodeURIComponent('${encQtype}'),decodeURIComponent('${encName}'))">${uiIcon("eye", 11)} 观战</button>` : ""}
+              ${sid > 0 && f.isOnline ? `<button type="button" class="btn btn-xs ${inLobby ? "btn-accent" : ""}" onclick="inviteSingleFriend(${sid},decodeURIComponent('${encName}'))" title="${inLobby ? "邀请加入当前房间" : "请先创建房间"}">邀请</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderLobbyFriendsHtml() {
+  const all = state.lobbyFriends || [];
+  const onlineCnt = all.filter((f) => f.isOnline).length;
+  const ingameCnt = all.filter((f) => f.canSpectate).length;
+  const selCnt = (state.lobbySelectedFriends || []).length;
+  const inLobby = !!(state.lobbyState && state.lobbyState.inLobby);
+
+  return `
+    <div class="card lobby-toolbar-card">
+      <div class="lobby-toolbar">
+        <div class="lobby-filter-pills">
+          <button type="button" class="filter-pill ${state.lobbyFriendFilter === "online" ? "active" : ""}" onclick="setLobbyFriendFilter('online')">在线好友 <span class="cat-cnt">${onlineCnt}</span></button>
+          <button type="button" class="filter-pill ${state.lobbyFriendFilter === "ingame" ? "active" : ""}" onclick="setLobbyFriendFilter('ingame')">游戏中可观战 <span class="cat-cnt">${ingameCnt}</span></button>
+          <button type="button" class="filter-pill ${state.lobbyFriendFilter === "all" ? "active" : ""}" onclick="setLobbyFriendFilter('all')">全部好友 <span class="cat-cnt">${all.length}</span></button>
+        </div>
+        <div class="lobby-search-wrap">
+          <div class="lobby-search-box">
+            ${uiIcon("search", 13)}
+            <input id="lobby-friend-search" class="lobby-search-input" value="${esc(state.lobbyFriendSearch)}" placeholder="搜索好友昵称或签名…" oninput="onLobbyFriendSearch(this.value)" />
+          </div>
+          <button class="btn btn-sm" onclick="loadLobbyFriends(true)">${uiIcon("refresh", 12)} 刷新好友</button>
+          <button class="btn btn-accent btn-sm" onclick="inviteSelectedFriends()" ${selCnt <= 0 || !inLobby ? "disabled" : ""} title="${inLobby ? "向选中的在线好友发送房间邀请" : "请先创建一个房间"}">批量邀请进房 (${selCnt})</button>
+        </div>
+      </div>
+      <div id="lobby-friend-list-wrap" style="margin-top:12px;">
+        ${_renderLobbyFriendCardsHtml()}
+      </div>
+    </div>
+  `;
+}
+
+function setLobbyCategory(cat) {
+  state.lobbyCategory = cat || "all";
+  const catBar = document.getElementById("lobby-category-bar");
+  if (catBar) catBar.innerHTML = renderLobbyCategoryBarHtml();
+  const modesBox = document.getElementById("lobby-modes-container");
+  if (modesBox) modesBox.innerHTML = renderLobbyModesHtml();
+}
+
+function toggleLobbyUnavailable() {
+  state.lobbyShowUnavailable = !state.lobbyShowUnavailable;
+  const btn = document.getElementById("lobby-unavail-toggle");
+  if (btn) btn.classList.toggle("active", state.lobbyShowUnavailable);
+  const modesBox = document.getElementById("lobby-modes-container");
+  if (modesBox) modesBox.innerHTML = renderLobbyModesHtml();
+}
+
+function onLobbyModeSearch(val) {
+  state.lobbyQueueSearch = val || "";
+  const modesBox = document.getElementById("lobby-modes-container");
+  if (modesBox) modesBox.innerHTML = renderLobbyModesHtml();
+}
+
+function renderLobbyCategoryBarHtml() {
+  const avail = state.lobbyQueues?.available || [];
+  const unavail = state.lobbyQueues?.unavailable || [];
+  const counts = {};
+  for (const q of avail) {
+    const g = q.group || "other";
+    counts[g] = (counts[g] || 0) + 1;
+  }
+  const totalAvail = avail.length;
+  const cats = [{ key: "all", label: "全部开放", count: totalAvail }];
+  for (const [k, meta] of Object.entries(LOBBY_GROUP_STYLES)) {
+    const c = counts[k] || 0;
+    const hasAny = c > 0 || unavail.some((x) => (x.group || "other") === k);
+    if (hasAny) {
+      cats.push({ key: k, label: meta.label, count: c });
+    }
+  }
+  return cats.map((c) => `
+    <button type="button" class="filter-pill ${state.lobbyCategory === c.key ? "active" : ""}" onclick="setLobbyCategory('${c.key}')">
+      <span>${esc(c.label)}</span>
+      ${state.lobbyQueuesLoaded ? `<span class="cat-cnt">${c.count}</span>` : ""}
+    </button>
+  `).join("");
+}
+
+function renderLobbyModesHtml() {
+  const connected = !!(state.lobbyState ? state.lobbyState.connected : state.lcu.connected);
+  const avail = state.lobbyQueues?.available || [];
+  const unavail = state.lobbyQueues?.unavailable || [];
+
+  if (state.lobbyQueuesLoading && !state.lobbyQueuesLoaded) {
+    return `
+      <div class="lobby-mode-grid">
+        ${Array.from({ length: 6 }, () => `
+          <div class="lobby-mode-skeleton">
+            <div class="sk-line w40"></div>
+            <div class="sk-line w75"></div>
+            <div class="sk-line w55"></div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+
+  if (!connected && !state.lobbyQueuesLoaded) {
+    return `
+      <div class="lobby-empty-state">
+        <div class="empty-ic">${uiIcon("warn", 22)}</div>
+        <div class="empty-title">客户端未连接，无法拉取实时模式</div>
+        <div class="empty-sub">启动并登录英雄联盟客户端后，点击下方按钮即可实时同步当前大区所有可用模式与排位状态。</div>
+        <button class="btn btn-gold btn-sm" onclick="reconnectGlobalLcu()">${uiIcon("refresh", 13)} 检测客户端连接</button>
+      </div>
+    `;
+  }
+
+  if (state.lobbyQueuesError && !state.lobbyQueuesLoaded) {
+    return `
+      <div class="lobby-empty-state">
+        <div class="empty-ic">${uiIcon("warn", 22)}</div>
+        <div class="empty-title">实时模式拉取失败</div>
+        <div class="empty-sub">${esc(state.lobbyQueuesError)}</div>
+        <button class="btn btn-accent btn-sm" onclick="refreshLobbyData(true)">${uiIcon("refresh", 13)} 重试拉取</button>
+      </div>
+    `;
+  }
+
   const kw = String(state.lobbyQueueSearch || "").trim().toLowerCase();
-  const avail = (state.lobbyQueues?.available || []).filter((q) => !kw || String(q.id).includes(kw) || String(q.name || "").toLowerCase().includes(kw));
-  const unavail = (state.lobbyQueues?.unavailable || []).filter((q) => !kw || String(q.id).includes(kw) || String(q.name || "").toLowerCase().includes(kw));
+  const cat = state.lobbyCategory || "all";
+  const includeUnavail = state.lobbyShowUnavailable || kw.length > 0;
+  const pool = includeUnavail ? [...avail, ...unavail] : avail;
 
-  if (!state.lobbyQueuesLoaded) {
-    return `<option value="">点击右上角「刷新队列」加载大区全部队列…</option>`;
+  const filtered = pool.filter((q) => {
+    if (cat !== "all" && (q.group || "other") !== cat) return false;
+    if (!kw) return true;
+    return (
+      String(q.id).includes(kw) ||
+      String(q.name || "").toLowerCase().includes(kw) ||
+      String(q.mapName || "").toLowerCase().includes(kw) ||
+      String(q.gameMode || "").toLowerCase().includes(kw)
+    );
+  });
+
+  if (!filtered.length) {
+    return `
+      <div class="lobby-empty-state">
+        <div class="empty-ic">${uiIcon("search", 20)}</div>
+        <div class="empty-title">未找到匹配的对局模式</div>
+        <div class="empty-sub">${kw ? `没有与「${esc(kw)}」匹配的队列，可尝试清空搜索词或直接输入队列 ID 创建。` : "当前分类下暂无开放模式，可点击右上角切换显示未开放队列或刷新同步。"}</div>
+      </div>
+    `;
   }
-  let html = "";
-  if (avail.length) {
-    html += `<optgroup label="当前可用队列 (${avail.length})">${avail.map((q) => `<option value="${q.id}" ${Number(state.lobbySelectedQueueId) === Number(q.id) ? "selected" : ""}>${esc(q.name)} (${q.id})</option>`).join("")}</optgroup>`;
-  }
-  if (unavail.length) {
-    html += `<optgroup label="其他 / 暂未开放 (${unavail.length})">${unavail.map((q) => `<option value="${q.id}" ${Number(state.lobbySelectedQueueId) === Number(q.id) ? "selected" : ""}>${esc(q.name)} (${q.id})</option>`).join("")}</optgroup>`;
-  }
-  return html || `<option value="">未找到匹配队列</option>`;
+
+  const currentQid = Number(state.lobbyState?.inLobby && !state.lobbyState?.lobby?.isCustom ? state.lobbyState?.lobby?.queueId : 0);
+
+  return `
+    <div class="lobby-mode-grid">
+      ${filtered.map((q) => {
+        const grp = q.group || "other";
+        const isCurrent = currentQid > 0 && currentQid === Number(q.id);
+        const isBusy = state.lobbyBusyKey === `q:${q.id}`;
+        const isUnavail = !q.eligible;
+        const subText = q.description || `${q.mapName || _mapNameById(q.mapId)}${q.teamSize ? ` · ${q.teamSize}v${q.teamSize}` : ""}`;
+        const ctaText = isBusy ? "创建中…" : isCurrent ? "当前房间" : (isUnavail ? (q.restrictionText || "暂不可用") : "一键建房 →");
+        return `
+          <button type="button"
+            class="lobby-mode-card grp-${esc(grp)} ${q.isFeatured ? "is-featured" : ""} ${isCurrent ? "is-current" : ""} ${isUnavail ? "is-unavailable" : ""} ${isBusy ? "is-busy" : ""}"
+            data-queue-id="${q.id}"
+            onclick="createQuickQueue(${q.id})">
+            <div class="mc-top">
+              <div class="mc-badges">
+                <span class="dot-avail ${isUnavail ? "off" : "on"}"></span>
+                ${q.isFeatured ? `<span class="mc-tag is-feat">推荐</span>` : ""}
+                ${q.isRanked ? `<span class="mc-tag is-rank">排位</span>` : ""}
+                ${isCurrent ? `<span class="mc-tag is-cur">当前</span>` : ""}
+                ${isUnavail ? `<span class="mc-tag is-lock">受限</span>` : ""}
+              </div>
+              <span class="mc-id mono">ID ${q.id}</span>
+            </div>
+            <div class="mc-title">${esc(q.name)}</div>
+            <div class="mc-desc">${esc(subText)}</div>
+            <div class="mc-foot">
+              <span class="mc-meta">${esc(q.mapName || _mapNameById(q.mapId))}${q.maxPartySize > 1 ? ` · 最多${q.maxPartySize}人` : ""}</span>
+              <span class="mc-cta">${esc(ctaText)}</span>
+            </div>
+          </button>
+        `;
+      }).join("")}
+    </div>
+  `;
 }
 
-function filterLobbyQueueSelect(val) {
-  state.lobbyQueueSearch = val;
-  const sel = document.getElementById("lobby-queue-select");
-  if (sel) sel.innerHTML = renderLobbyQueueOptionsHtml();
+function renderLobbyMatchmakingHtml() {
+  const unavailCount = (state.lobbyQueues?.unavailable || []).length;
+  return `
+    <div class="card lobby-toolbar-card">
+      <div class="lobby-toolbar">
+        <div class="lobby-filter-pills" id="lobby-category-bar">
+          ${renderLobbyCategoryBarHtml()}
+        </div>
+        <div class="lobby-search-wrap">
+          <div class="lobby-search-box">
+            ${uiIcon("search", 13)}
+            <input id="lobby-mode-search" class="lobby-search-input" value="${esc(state.lobbyQueueSearch)}" placeholder="搜索模式名 / 地图 / 队列 ID…" oninput="onLobbyModeSearch(this.value)" />
+          </div>
+          <button id="lobby-unavail-toggle" type="button" class="filter-pill ${state.lobbyShowUnavailable ? "active" : ""}" onclick="toggleLobbyUnavailable()">
+            显示未开放${state.lobbyQueuesLoaded ? ` (${unavailCount})` : ""}
+          </button>
+        </div>
+      </div>
+
+      <div id="lobby-modes-container" style="margin-top:12px;">
+        ${renderLobbyModesHtml()}
+      </div>
+
+      <div class="lobby-raw-bar">
+        <span class="lobby-raw-lbl">极客直连 · 按队列 ID 创建</span>
+        <input id="lobby-raw-qid" type="number" min="1" class="input" style="max-width:220px;height:32px;" value="${esc(state.lobbyRawQueueId)}" placeholder="输入任意队列 ID（如 2400）" oninput="state.lobbyRawQueueId=this.value" onkeydown="if(event.key==='Enter')createRawQueueLobby()" />
+        <button class="btn btn-sm" onclick="createRawQueueLobby()">按 ID 建房</button>
+      </div>
+    </div>
+  `;
+}
+
+function _renderCustomMapOptionsHtml(selectedMapId) {
+  const baseMaps = new Map([
+    [11, _mapNameById(11)],
+    [12, _mapNameById(12)],
+  ]);
+  if (state.lobbyMaps) {
+    for (const [k, v] of Object.entries(state.lobbyMaps)) {
+      const id = Number(k);
+      if (id > 0 && v && [11, 12, 21, 30].includes(id)) baseMaps.set(id, v);
+    }
+  }
+  return Array.from(baseMaps.entries()).map(([id, name]) =>
+    `<option value="${id}" ${Number(selectedMapId) === id ? "selected" : ""}>${esc(name)} (Map ${id})</option>`
+  ).join("");
+}
+
+function renderLobbyCustomStudioHtml() {
+  const c = state.lobbyCustom;
+  const inCustom11 = !!(state.lobbyState?.inLobby && state.lobbyState?.lobby?.isCustom && Number(state.lobbyState?.lobby?.mapId) === 11);
+  return `
+    <div class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <h3 class="card-title" style="margin:0;">快捷自定义模板</h3>
+        <span style="font-size:12px;color:var(--dim);">点击模板立即创建对应自定义房间</span>
+      </div>
+      <div class="lobby-tpl-grid">
+        ${LOBBY_SPECIAL_PRESETS.map((p) => {
+          const isBusy = state.lobbyBusyKey === `p:${p.key}`;
+          return `
+            <button type="button" class="lobby-tpl-card ${p.featured ? "is-featured" : ""} ${isBusy ? "is-busy" : ""}" onclick="createPresetCustom('${p.key}')">
+              <div class="tpl-title">${uiIcon(p.featured ? "bolt" : "swords", 13)} <span>${esc(p.title)}</span></div>
+              <div class="tpl-sub">${esc(isBusy ? "正在创建房间…" : p.sub)}</div>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+
+    <div class="lobby-studio-grid">
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;">
+          <h3 class="card-title" style="margin:0;">自定义房间配置</h3>
+          <span style="font-size:11.5px;color:var(--dim);">支持 5v5 训练模式</span>
+        </div>
+        <div class="lobby-form-2col">
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">房间名称</span>
+            <input class="input" style="height:34px;" value="${esc(c.name)}" placeholder="输入自定义房间名" oninput="state.lobbyCustom.name=this.value" />
+          </label>
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">房间密码</span>
+            <input class="input" style="height:34px;" value="${esc(c.password)}" placeholder="留空表示无密码" oninput="state.lobbyCustom.password=this.value" />
+          </label>
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">游戏模式</span>
+            <select class="select" style="height:34px;" onchange="onLobbyCustomModeChange(this.value)">
+              <option value="PRACTICETOOL" ${c.gameMode === "PRACTICETOOL" ? "selected" : ""}>训练模式 (PRACTICETOOL · 5v5)</option>
+              <option value="CLASSIC" ${c.gameMode === "CLASSIC" ? "selected" : ""}>经典模式 (CLASSIC)</option>
+              <option value="ARAM" ${c.gameMode === "ARAM" ? "selected" : ""}>极地大乱斗 (ARAM)</option>
+              <option value="URF" ${c.gameMode === "URF" ? "selected" : ""}>无限火力 (URF)</option>
+            </select>
+          </label>
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">地图选择</span>
+            <select id="lobby-custom-map" class="select" style="height:34px;" onchange="state.lobbyCustom.mapId=Number(this.value)">
+              ${_renderCustomMapOptionsHtml(c.mapId)}
+            </select>
+          </label>
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">选人规则</span>
+            <select class="select" style="height:34px;" onchange="state.lobbyCustom.mutatorId=Number(this.value)">
+              <option value="1" ${Number(c.mutatorId) === 1 ? "selected" : ""}>自选模式 (Blind Pick)</option>
+              <option value="2" ${Number(c.mutatorId) === 2 ? "selected" : ""}>征召模式 (Draft Mode)</option>
+              <option value="4" ${Number(c.mutatorId) === 4 ? "selected" : ""}>全随机 (All Random)</option>
+              <option value="6" ${Number(c.mutatorId) === 6 ? "selected" : ""}>竞技征召 (5 Ban)</option>
+            </select>
+          </label>
+          <label class="lobby-field">
+            <span class="lobby-field-lbl">观战策略</span>
+            <select class="select" style="height:34px;" onchange="state.lobbyCustom.spectatorPolicy=this.value">
+              <option value="AllAllowed" ${c.spectatorPolicy === "AllAllowed" ? "selected" : ""}>允许所有人观战</option>
+              <option value="LobbyAllowed" ${c.spectatorPolicy === "LobbyAllowed" ? "selected" : ""}>仅允许房间内成员</option>
+              <option value="DropInOnly" ${c.spectatorPolicy === "DropInOnly" ? "selected" : ""}>仅允许中途加入</option>
+              <option value="NotAllowed" ${c.spectatorPolicy === "NotAllowed" ? "selected" : ""}>禁止观战</option>
+            </select>
+          </label>
+        </div>
+        <div class="lobby-field" style="margin-top:12px;">
+          <span class="lobby-field-lbl">每队人数</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div class="seg-pills">
+              ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="seg-pill ${Number(c.teamSize) === n ? "active" : ""}" onclick="state.lobbyCustom.teamSize=${n};renderTab()">${n}v${n}</button>`).join("")}
+            </div>
+            <button class="btn btn-accent btn-sm" onclick="createCustomFromForm()">${uiIcon("plus", 13)} 创建自定义房间</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <h3 class="card-title" style="margin:0;">人机陪练工作台</h3>
+          <span id="lobby-bot-count" style="font-size:11.5px;color:var(--dim);">${state.lobbyBotsFromLcu ? `LCU 可用 ${state.lobbyBots.length} 位` : "基础人机列表"}</span>
+        </div>
+
+        <div class="lobby-field" style="margin-bottom:10px;">
+          <span class="lobby-field-lbl">选择人机英雄</span>
+          <select id="lobby-bot-champ" class="select" style="height:34px;width:100%;" onchange="state.lobbyBotChampId=Number(this.value)">
+            ${(state.lobbyBots || []).map((b) => `<option value="${b.id}" ${Number(state.lobbyBotChampId) === Number(b.id) ? "selected" : ""}>${esc(b.name)} (${b.id})</option>`).join("")}
+          </select>
+        </div>
+
+        <div class="lobby-form-2col" style="margin-bottom:12px;">
+          <div class="lobby-field">
+            <span class="lobby-field-lbl">目标阵营</span>
+            <div class="seg-pills">
+              <button type="button" class="seg-pill ${state.lobbyBotTeam === "200" ? "active" : ""}" onclick="state.lobbyBotTeam='200';renderTab()">红队 (200)</button>
+              <button type="button" class="seg-pill ${state.lobbyBotTeam === "100" ? "active" : ""}" onclick="state.lobbyBotTeam='100';renderTab()">蓝队 (100)</button>
+            </div>
+          </div>
+          <div class="lobby-field">
+            <span class="lobby-field-lbl">人机难度</span>
+            <div class="seg-pills">
+              <button type="button" class="seg-pill ${state.lobbyBotDiff === "INTRO" ? "active" : ""}" onclick="state.lobbyBotDiff='INTRO';renderTab()">入门</button>
+              <button type="button" class="seg-pill ${state.lobbyBotDiff === "EASY" ? "active" : ""}" onclick="state.lobbyBotDiff='EASY';renderTab()">新手</button>
+              <button type="button" class="seg-pill ${state.lobbyBotDiff === "MEDIUM" ? "active" : ""}" onclick="state.lobbyBotDiff='MEDIUM';renderTab()">一般</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <button class="btn btn-accent btn-sm" onclick="addBotToLobby()">${uiIcon("plus", 12)} 添加人机</button>
+          <button class="btn btn-sm" onclick="fillBotsSide('200')">补满红队</button>
+          <button class="btn btn-sm" onclick="fillBotsSide('100')">补满蓝队</button>
+          <button class="btn btn-gold btn-sm" onclick="fillBotsSide('both')">一键 5v5</button>
+          <button class="btn btn-sm" style="color:var(--bad);" onclick="clearBotsSide('both')">${uiIcon("trash", 12)} 清空</button>
+        </div>
+
+        <div class="lobby-bot-hint">
+          <span>${inCustom11 ? "当前已处于召唤师峡谷自定义房间，可直接添加或补满人机。" : "提示：仅召唤师峡谷 (Map 11) 自定义 / 5v5 训练模式支持添加人机。"}</span>
+          ${!inCustom11 ? `<button type="button" class="btn btn-xs btn-accent" onclick="createPresetCustom('pt5v5')">快速创建 5v5 训练房</button>` : ""}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function onLobbyCustomModeChange(mode) {
@@ -3930,40 +4934,56 @@ function onLobbyCustomModeChange(mode) {
 
 async function createPresetCustom(key) {
   const item = LOBBY_SPECIAL_PRESETS.find((x) => x.key === key);
-  if (!item || !api()) return;
+  if (!item || !api() || state.lobbyBusyKey) return;
   const c = item.cfg;
+  state.lobbyBusyKey = `p:${key}`;
+  _syncLobbyView();
   setStatus(`正在创建：${item.title}…`, "cyan");
-  const r = await api().lcu_create_custom_lobby(c.name, c.password, c.gameMode, c.mapId, c.teamSize, c.mutatorId, c.spectatorPolicy);
-  if (r && r.ok) {
-    showToast(`已创建：${item.title}`);
-    setStatus("房间已创建", "ok");
-    await refreshLobbyData(false);
-  } else {
-    showToast((r && r.error) || "创建失败");
-    setStatus((r && r.error) || "创建失败", "bad");
+  try {
+    const r = await api().lcu_create_custom_lobby(c.name, c.password, c.gameMode, c.mapId, c.teamSize, c.mutatorId, c.spectatorPolicy);
+    if (r && r.ok) {
+      if (r.lobby) {
+        state.lobbyState = { ok: true, connected: true, phase: "Lobby", inLobby: true, lobby: r.lobby };
+      }
+      showToast(`已创建：${item.title}`);
+      setStatus("房间已创建", "ok");
+      await refreshLobbyLiveOnly();
+    } else {
+      showToast((r && r.error) || "创建失败");
+      setStatus((r && r.error) || "创建失败", "bad");
+    }
+  } finally {
+    state.lobbyBusyKey = "";
+    if (state.tab === "lobby") renderTab();
   }
 }
 
 async function createQuickQueue(qid, label) {
-  if (!api()) return;
-  setStatus(`正在创建队列 ${qid}…`, "cyan");
-  const r = await api().lcu_create_queue_lobby(Number(qid));
-  if (r && r.ok) {
-    showToast(`已进入房间：${label || _queueNameById(qid)}`);
-    setStatus("已进入房间", "ok");
-    await refreshLobbyLiveOnly();
-  } else {
-    showToast((r && r.error) || "创建队列失败");
-    setStatus((r && r.error) || "创建队列失败", "bad");
+  if (!api() || state.lobbyBusyKey) return;
+  const numId = Number(qid);
+  if (!numId || numId <= 0) return;
+  state.lobbyBusyKey = `q:${numId}`;
+  const modesBox = document.getElementById("lobby-modes-container");
+  if (modesBox && state.lobbySubTab === "matchmaking") modesBox.innerHTML = renderLobbyModesHtml();
+  const displayName = label || _queueNameById(numId);
+  setStatus(`正在创建：${displayName}…`, "cyan");
+  try {
+    const r = await api().lcu_create_queue_lobby(numId);
+    if (r && r.ok) {
+      if (r.lobby) {
+        state.lobbyState = { ok: true, connected: true, phase: r.phase || "Lobby", inLobby: true, lobby: r.lobby };
+      }
+      showToast(`已进入房间：${displayName}`);
+      setStatus("已进入房间", "ok");
+      await refreshLobbyLiveOnly();
+    } else {
+      showToast((r && r.error) || "创建队列失败");
+      setStatus((r && r.error) || "创建队列失败", "bad");
+    }
+  } finally {
+    state.lobbyBusyKey = "";
+    _syncLobbyView();
   }
-}
-
-async function createSelectedQueueLobby() {
-  const sel = document.getElementById("lobby-queue-select");
-  const qid = sel && sel.value;
-  if (!qid) { showToast("请先选择一个队列"); return; }
-  state.lobbySelectedQueueId = qid;
-  await createQuickQueue(qid, _queueNameById(qid));
 }
 
 async function createRawQueueLobby() {
@@ -3971,21 +4991,30 @@ async function createRawQueueLobby() {
   const qid = Number(inp && inp.value);
   if (!qid || qid <= 0) { showToast("请输入有效的正整数队列 ID"); return; }
   state.lobbyRawQueueId = String(qid);
-  await createQuickQueue(qid, `队列 ${qid}`);
+  await createQuickQueue(qid, _queueNameById(qid));
 }
 
 async function createCustomFromForm() {
-  if (!api()) return;
+  if (!api() || state.lobbyBusyKey) return;
   const c = state.lobbyCustom;
+  state.lobbyBusyKey = "custom_form";
   setStatus("正在创建自定义房间…", "cyan");
-  const r = await api().lcu_create_custom_lobby(c.name, c.password, c.gameMode, Number(c.mapId), Number(c.teamSize), Number(c.mutatorId), c.spectatorPolicy);
-  if (r && r.ok) {
-    showToast("自定义房间创建成功");
-    setStatus("自定义房间已创建", "ok");
-    await refreshLobbyData(false);
-  } else {
-    showToast((r && r.error) || "创建自定义房间失败");
-    setStatus((r && r.error) || "创建失败", "bad");
+  try {
+    const r = await api().lcu_create_custom_lobby(c.name, c.password, c.gameMode, Number(c.mapId), Number(c.teamSize), Number(c.mutatorId), c.spectatorPolicy);
+    if (r && r.ok) {
+      if (r.lobby) {
+        state.lobbyState = { ok: true, connected: true, phase: "Lobby", inLobby: true, lobby: r.lobby };
+      }
+      showToast("自定义房间创建成功");
+      setStatus("自定义房间已创建", "ok");
+      await refreshLobbyLiveOnly();
+    } else {
+      showToast((r && r.error) || "创建自定义房间失败");
+      setStatus((r && r.error) || "创建失败", "bad");
+    }
+  } finally {
+    state.lobbyBusyKey = "";
+    _syncLobbyView();
   }
 }
 
@@ -4018,14 +5047,41 @@ async function doLobbyAction(act) {
   }
 }
 
+async function toggleLobbyPartyType() {
+  if (!api() || !state.lobbyState?.lobby) return;
+  const cur = String(state.lobbyState.lobby.partyType || "").toLowerCase();
+  const next = cur === "open" ? "closed" : "open";
+  const r = await api().lcu_set_party_type(next);
+  if (r && r.ok) {
+    showToast(next === "open" ? "已设为公开房间" : "已设为仅限邀请");
+    await refreshLobbyLiveOnly();
+  } else {
+    showToast((r && r.error) || "切换房间状态失败");
+  }
+}
+
+async function setLobbyPosition(slot, pos) {
+  if (!api() || !state.lobbyState?.lobby) return;
+  const lm = state.lobbyState.lobby.localMember || {};
+  const cur1 = String(lm.firstPositionPreference || "FILL").toUpperCase();
+  const cur2 = String(lm.secondPositionPreference || "FILL").toUpperCase();
+  const next1 = slot === "first" ? pos : cur1;
+  const next2 = slot === "second" ? pos : cur2;
+  const r = await api().lcu_set_position_preferences(next1, next2);
+  if (r && r.ok) {
+    showToast(`分路已更新：${_posLabel(next1)} / ${_posLabel(next2)}`);
+    await refreshLobbyLiveOnly();
+  } else {
+    showToast((r && r.error) || "设置分路失败");
+  }
+}
+
 async function addBotToLobby() {
   if (!api()) return;
   const cid = Number((document.getElementById("lobby-bot-champ") || {}).value || state.lobbyBotChampId);
-  const tid = (document.getElementById("lobby-bot-team") || {}).value || state.lobbyBotTeam || "200";
-  const diff = (document.getElementById("lobby-bot-diff") || {}).value || state.lobbyBotDiff || "MEDIUM";
+  const tid = state.lobbyBotTeam || "200";
+  const diff = state.lobbyBotDiff || "MEDIUM";
   state.lobbyBotChampId = cid;
-  state.lobbyBotTeam = tid;
-  state.lobbyBotDiff = diff;
   const r = await api().lcu_add_custom_bot(cid, tid, diff);
   if (r && r.ok) {
     showToast(`已添加人机到${tid === "100" ? "蓝队" : "红队"}`);
@@ -4048,8 +5104,7 @@ async function removeBotFromLobby(internalName) {
 
 async function fillBotsSide(side) {
   if (!api()) return;
-  const diff = (document.getElementById("lobby-bot-diff") || {}).value || state.lobbyBotDiff || "MEDIUM";
-  state.lobbyBotDiff = diff;
+  const diff = state.lobbyBotDiff || "MEDIUM";
   setStatus("正在填充人机…", "cyan");
   const r = await api().lcu_fill_custom_bots(side, diff);
   if (r && r.ok) {
@@ -4057,8 +5112,7 @@ async function fillBotsSide(side) {
     setStatus("人机已补满", "ok");
     if (r.lobby && state.lobbyState) {
       state.lobbyState.lobby = r.lobby;
-      const card = document.getElementById("lobby-live-card");
-      if (card) card.innerHTML = renderLobbyLiveHtml(state.lobbyState);
+      _syncLobbyView();
     } else {
       await refreshLobbyLiveOnly();
     }
@@ -4068,7 +5122,23 @@ async function fillBotsSide(side) {
   }
 }
 
-async function renderLobby(box, seq) {
+async function clearBotsSide(side = "both") {
+  if (!api()) return;
+  const r = await api().lcu_clear_custom_bots(side);
+  if (r && r.ok) {
+    showToast(`已清理 ${r.removed || 0} 个自定义人机`);
+    if (r.lobby && state.lobbyState) {
+      state.lobbyState.lobby = r.lobby;
+      _syncLobbyView();
+    } else {
+      await refreshLobbyLiveOnly();
+    }
+  } else {
+    showToast((r && r.error) || "清理人机失败");
+  }
+}
+
+function renderLobby(box, seq) {
   if (!state.lobbyState || (!!state.lobbyState.connected !== !!state.lcu.connected)) {
     state.lobbyState = {
       ok: true,
@@ -4078,193 +5148,35 @@ async function renderLobby(box, seq) {
       lobby: (state.lobbyState && state.lcu.connected) ? state.lobbyState.lobby : null,
     };
   }
-  if (api()) {
-    Promise.all([
-      api().lcu_get_lobby_state(),
-      api().lcu_get_available_bots(),
-    ]).then(([stRes, botsRes]) => {
-      if (seq !== state._renderSeq) return;
-      if (stRes && stRes.ok) {
-        state.lobbyState = stRes;
-        const card = document.getElementById("lobby-live-card");
-        if (card) card.innerHTML = renderLobbyLiveHtml(stRes);
-      }
-      if (botsRes && botsRes.ok) {
-        state.lobbyBots = botsRes.bots || [];
-        state.lobbyBotsFromLcu = !!botsRes.fromLcu;
-        if (state.lobbyBots.length && !state.lobbyBots.some((b) => Number(b.id) === Number(state.lobbyBotChampId))) {
-          state.lobbyBotChampId = Number(state.lobbyBots[0].id);
-        }
-        const bSel = document.getElementById("lobby-bot-champ");
-        if (bSel) {
-          bSel.innerHTML = state.lobbyBots.map((b) => `<option value="${b.id}" ${Number(state.lobbyBotChampId) === Number(b.id) ? "selected" : ""}>${esc(b.name)} (${b.id})</option>`).join("");
-        }
-      }
-    }).catch(() => {});
-  }
-  if (!state.lobbyQueuesLoaded && api()) {
-    api().lcu_get_queues().then((qRes) => {
-      if (qRes && qRes.ok) {
-        state.lobbyQueues = qRes;
-        state.lobbyQueuesLoaded = true;
-        if (state.tab === "lobby") {
-          const sel = document.getElementById("lobby-queue-select");
-          if (sel) sel.innerHTML = renderLobbyQueueOptionsHtml();
-        }
-      }
-    }).catch(() => {});
-  }
-
-  const availSet = new Set((state.lobbyQueues?.availableIds || []).map(Number));
-  const c = state.lobbyCustom;
 
   box.innerHTML = `
-    <div class="page-head">
-      <div style="display:flex;align-items:baseline;">
-        <h2 class="page-title">创建对局与房间工具</h2>
-        <span class="page-sub">5v5 训练模式 · 自定义房间 · 快捷队列 · 人机助手（纯 LCU 本地 REST）</span>
-      </div>
-      <div class="toolbar">
-        <button class="btn" style="height:30px;padding:0 12px;font-size:12px;" onclick="refreshLobbyData(false)">刷新状态</button>
-        <button class="btn btn-gold" style="height:30px;padding:0 12px;font-size:12px;" onclick="refreshLobbyData(true)">刷新队列</button>
-      </div>
-    </div>
-
-    <div class="card" id="lobby-live-card">
-      ${renderLobbyLiveHtml(state.lobbyState)}
-    </div>
-
-    <div class="card">
-      <h3 class="card-title">特殊与自定义一键建房</h3>
-      <div class="lobby-preset-grid">
-        ${LOBBY_SPECIAL_PRESETS.map((p) => `
-          <button class="preset-btn ${p.featured ? "featured" : ""}" onclick="createPresetCustom('${p.key}')">
-            <span class="p-title">${esc(p.title)}</span>
-            <span class="p-sub">${esc(p.sub)}</span>
-          </button>
-        `).join("")}
-      </div>
-
-      <h3 class="card-title" style="margin-top:16px;">常用模式快速建房</h3>
-      <div class="lobby-preset-grid">
-        ${LOBBY_QUEUE_PRESETS.map((p) => {
-          const isKnown = state.lobbyQueuesLoaded;
-          const isOn = availSet.has(p.id);
-          const dotCls = isKnown ? (isOn ? "on" : "off") : "";
-          const liveName = isKnown ? _queueNameById(p.id) : p.name;
-          return `
-            <button class="preset-btn ${p.featured ? "featured" : ""}" onclick="createQuickQueue(${p.id}, '${esc(liveName)}')">
-              <span class="p-title">
-                ${isKnown ? `<span class="dot-avail ${dotCls}" title="${isOn ? "当前大区可用" : "暂未开放或条件不足"}"></span>` : ""}
-                <span>${esc(liveName)}</span>
-              </span>
-              <span class="p-sub">${esc(p.sub)}</span>
-            </button>
-          `;
-        }).join("")}
-      </div>
-    </div>
-
-    <div class="lobby-split">
-      <!-- 左栏：高级自定义房间配置器 -->
-      <div class="card">
-        <h3 class="card-title">高级自定义房间配置</h3>
-        <div class="lobby-form-grid">
-          <span class="lobby-form-lbl">房间名称</span>
-          <input class="input" style="height:34px;" value="${esc(c.name)}" placeholder="输入自定义房间名" oninput="state.lobbyCustom.name=this.value" />
-
-          <span class="lobby-form-lbl">房间密码</span>
-          <input class="input" style="height:34px;" value="${esc(c.password)}" placeholder="留空表示无密码" oninput="state.lobbyCustom.password=this.value" />
-
-          <span class="lobby-form-lbl">游戏模式</span>
-          <select class="select" style="height:34px;" onchange="onLobbyCustomModeChange(this.value)">
-            <option value="PRACTICETOOL" ${c.gameMode === "PRACTICETOOL" ? "selected" : ""}>训练模式 (PRACTICETOOL · 支持 5v5)</option>
-            <option value="CLASSIC" ${c.gameMode === "CLASSIC" ? "selected" : ""}>经典模式 (CLASSIC)</option>
-            <option value="ARAM" ${c.gameMode === "ARAM" ? "selected" : ""}>极地大乱斗 (ARAM)</option>
-            <option value="URF" ${c.gameMode === "URF" ? "selected" : ""}>无限火力 (URF)</option>
-          </select>
-
-          <span class="lobby-form-lbl">地图选择</span>
-          <select class="select" style="height:34px;" onchange="state.lobbyCustom.mapId=Number(this.value)">
-            <option value="11" ${Number(c.mapId) === 11 ? "selected" : ""}>召唤师峡谷 (Map 11)</option>
-            <option value="12" ${Number(c.mapId) === 12 ? "selected" : ""}>嚎哭深渊 (Map 12)</option>
-          </select>
-
-          <span class="lobby-form-lbl">选人规则</span>
-          <select class="select" style="height:34px;" onchange="state.lobbyCustom.mutatorId=Number(this.value)">
-            <option value="1" ${Number(c.mutatorId) === 1 ? "selected" : ""}>自选模式 (Blind Pick)</option>
-            <option value="2" ${Number(c.mutatorId) === 2 ? "selected" : ""}>征召模式 (Draft Mode)</option>
-            <option value="4" ${Number(c.mutatorId) === 4 ? "selected" : ""}>全随机 (All Random)</option>
-            <option value="6" ${Number(c.mutatorId) === 6 ? "selected" : ""}>竞技征召 (5 Ban)</option>
-          </select>
-
-          <span class="lobby-form-lbl">每队人数</span>
-          <div class="seg-pills">
-            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="seg-pill ${Number(c.teamSize) === n ? "active" : ""}" onclick="state.lobbyCustom.teamSize=${n};renderTab()">${n}v${n}</button>`).join("")}
-          </div>
-
-          <span class="lobby-form-lbl">观战策略</span>
-          <select class="select" style="height:34px;" onchange="state.lobbyCustom.spectatorPolicy=this.value">
-            <option value="AllAllowed" ${c.spectatorPolicy === "AllAllowed" ? "selected" : ""}>允许所有人观战 (AllAllowed)</option>
-            <option value="LobbyAllowed" ${c.spectatorPolicy === "LobbyAllowed" ? "selected" : ""}>仅允许房间内成员 (LobbyAllowed)</option>
-            <option value="DropInOnly" ${c.spectatorPolicy === "DropInOnly" ? "selected" : ""}>仅允许中途加入 (DropInOnly)</option>
-            <option value="NotAllowed" ${c.spectatorPolicy === "NotAllowed" ? "selected" : ""}>禁止观战 (NotAllowed)</option>
-          </select>
+    <div class="lobby-shell">
+      <div class="page-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 class="page-title">创建对局与房间工具</h2>
+          ${renderLobbySyncPillHtml()}
         </div>
-        <div style="margin-top:14px;display:flex;justify-content:flex-end;">
-          <button class="btn btn-accent" onclick="createCustomFromForm()">创建自定义房间</button>
+        <div class="toolbar">
+          <div class="subtab-bar">
+            <button type="button" class="subtab-btn ${state.lobbySubTab === "matchmaking" ? "active" : ""}" onclick="setLobbySubTab('matchmaking')">匹配对局</button>
+            <button type="button" class="subtab-btn ${state.lobbySubTab === "custom" ? "active" : ""}" onclick="setLobbySubTab('custom')">自定义与训练</button>
+            <button type="button" class="subtab-btn ${state.lobbySubTab === "friends" ? "active" : ""}" onclick="setLobbySubTab('friends')">好友与观战</button>
+          </div>
+          <button class="btn btn-gold btn-sm" onclick="refreshLobbyData(true)">${uiIcon("refresh", 13)} 同步队列</button>
         </div>
       </div>
 
-      <!-- 右栏：按队列 ID 创建 + 自定义房人机助手 -->
-      <div style="display:flex;flex-direction:column;gap:14px;">
-        <div class="card">
-          <h3 class="card-title">按队列 ID 创建（全大区队列）</h3>
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <input class="input" style="height:34px;" value="${esc(state.lobbyQueueSearch)}" placeholder="搜索队列名或 ID（如 2400 / 海克斯 / 排位）…" oninput="filterLobbyQueueSelect(this.value)" />
-            <div style="display:flex;gap:8px;">
-              <select id="lobby-queue-select" class="select" style="flex:1;height:34px;" onchange="state.lobbySelectedQueueId=this.value">
-                ${renderLobbyQueueOptionsHtml()}
-              </select>
-              <button class="btn btn-gold" style="height:34px;" onclick="createSelectedQueueLobby()">创建队列</button>
-            </div>
-            <div style="display:flex;gap:8px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
-              <input id="lobby-raw-qid" type="number" min="1" class="input" style="flex:1;height:34px;" value="${esc(state.lobbyRawQueueId)}" placeholder="直接输入任意队列 ID（如 2400）" oninput="state.lobbyRawQueueId=this.value" />
-              <button class="btn" style="height:34px;" onclick="createRawQueueLobby()">按 ID 创建</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card" style="margin-top:0;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-            <h3 class="card-title" style="margin:0;">自定义房人机助手</h3>
-            <span style="font-size:11.5px;color:var(--dim);">${state.lobbyBotsFromLcu ? `LCU 可用 ${state.lobbyBots.length} 位` : "基础人机列表"}</span>
-          </div>
-          <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-            <select id="lobby-bot-champ" class="select" style="flex:1.4;min-width:130px;height:34px;" onchange="state.lobbyBotChampId=Number(this.value)">
-              ${(state.lobbyBots || []).map((b) => `<option value="${b.id}" ${Number(state.lobbyBotChampId) === Number(b.id) ? "selected" : ""}>${esc(b.name)} (${b.id})</option>`).join("")}
-            </select>
-            <select id="lobby-bot-team" class="select" style="flex:0.9;min-width:95px;height:34px;" onchange="state.lobbyBotTeam=this.value">
-              <option value="200" ${state.lobbyBotTeam === "200" ? "selected" : ""}>红队 (200)</option>
-              <option value="100" ${state.lobbyBotTeam === "100" ? "selected" : ""}>蓝队 (100)</option>
-            </select>
-            <select id="lobby-bot-diff" class="select" style="flex:0.9;min-width:95px;height:34px;" onchange="state.lobbyBotDiff=this.value">
-              <option value="MEDIUM" ${state.lobbyBotDiff === "MEDIUM" ? "selected" : ""}>一般难度</option>
-              <option value="EASY" ${state.lobbyBotDiff === "EASY" ? "selected" : ""}>新手难度</option>
-              <option value="INTRO" ${state.lobbyBotDiff === "INTRO" ? "selected" : ""}>入门难度</option>
-            </select>
-          </div>
-          <div class="toolbar">
-            <button class="btn btn-accent" style="height:32px;padding:0 12px;font-size:12.5px;" onclick="addBotToLobby()">添加人机</button>
-            <button class="btn" style="height:32px;padding:0 11px;font-size:12.5px;" onclick="fillBotsSide('200')">补满红队</button>
-            <button class="btn" style="height:32px;padding:0 11px;font-size:12.5px;" onclick="fillBotsSide('100')">补满蓝队</button>
-            <button class="btn btn-gold" style="height:32px;padding:0 12px;font-size:12.5px;" onclick="fillBotsSide('both')">一键补满 5v5</button>
-          </div>
-          <div style="font-size:11.5px;color:var(--mute);margin-top:8px;">提示：仅召唤师峡谷 (Map 11) 自定义 / 5v5 训练模式支持添加人机；海克斯大乱斗与嚎哭深渊不支持自定义 AI。</div>
-        </div>
+      <div class="card" id="lobby-live-card" style="padding:0;overflow:hidden;">
+        ${renderLobbyLiveHtml(state.lobbyState)}
       </div>
+
+      ${state.lobbySubTab === "custom" ? renderLobbyCustomStudioHtml() : (state.lobbySubTab === "friends" ? renderLobbyFriendsHtml() : renderLobbyMatchmakingHtml())}
     </div>
   `;
+
+  if (api() && !state.lobbyQueuesLoaded && !state.lobbyQueuesLoading && state.lcu.connected) {
+    ensureLobbyFresh(false);
+  }
 }
 
 /* ================================================================ 启动与轮询 */
@@ -4288,12 +5200,78 @@ async function bootApp() {
     state.ovAutoStart = b.cfg.overlay_auto_start !== false;
     state.ovHideInGame = b.cfg.overlay_hide_ingame !== false;
     state.moodHudEnabled = b.cfg.mood_hud_enabled !== false;
-    state.moodHudPos = b.cfg.mood_hud_pos || "top_right";
+    state.moodHudPos = b.cfg.mood_hud_pos || "client_center";
+    state.moodHudEveryWin = b.cfg.mood_hud_every_win !== false;
   }
   syncCtrlSwitches();
   // 局内识别状态（默认关，只有开了才显示详情）
   try { await refreshAugStatus(); } catch (_) {}
   renderTab();
+  setTimeout(() => { checkAppUpdate(false); }, 1800);
+}
+
+async function checkAppUpdate(force = false) {
+  if (!api() || typeof api().check_update !== "function") return;
+  if (force) setStatus("正在检查 GitHub 新版本…", "warn");
+  try {
+    const r = await api().check_update(!!force);
+    state.updateInfo = r || null;
+    const meta = document.getElementById("settings-update-meta");
+    if (meta && r) {
+      meta.textContent = r.hasUpdate
+        ? `发现新版本 ${r.latestVersion}（当前 v${r.currentVersion || "1.0.1"}）`
+        : (r.ok ? `已是最新版本 v${r.currentVersion || "1.0.1"}` : `检查失败：${r.error || "网络异常"}`);
+    }
+    if (r && r.hasUpdate) {
+      renderUpdateBanner(r);
+      if (force) {
+        showToast(`发现新版本 ${r.latestVersion}`);
+        setStatus(`发现新版本 ${r.latestVersion}`, "ok");
+      }
+    } else if (force) {
+      if (r && r.ok) {
+        showToast(`当前已是最新版本 v${r.currentVersion || "1.0.1"}`);
+        setStatus("已是最新版本", "ok");
+      } else {
+        showToast((r && r.error) || "检查更新失败，请稍后重试");
+        setStatus("检查更新失败", "warn");
+      }
+    }
+    if (force && state.tab === "settings") renderTab();
+  } catch (e) {
+    if (force) {
+      showToast("检查更新失败");
+      setStatus("检查更新失败", "warn");
+    }
+  }
+}
+
+function renderUpdateBanner(info) {
+  if (!info || !info.hasUpdate) return;
+  let bar = document.getElementById("hk-update-banner");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "hk-update-banner";
+    bar.style.cssText = "position:fixed;right:18px;bottom:34px;z-index:999;max-width:340px;background:rgba(12,24,44,0.96);border:1px solid rgba(200,170,110,0.6);border-radius:10px;padding:10px 14px;box-shadow:0 8px 28px rgba(0,0,0,0.5);color:#f0e6d2;font-size:12px;display:flex;flex-direction:column;gap:8px;";
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+      <strong style="color:var(--gold-bright);">发现新版本 ${esc(info.latestVersion)}</strong>
+      <button type="button" style="background:none;border:none;color:var(--dim);cursor:pointer;font-size:14px;line-height:1;" onclick="this.closest('#hk-update-banner').remove()">×</button>
+    </div>
+    <div style="color:var(--dim);line-height:1.4;max-height:72px;overflow:auto;">当前 v${esc(info.currentVersion || "1.0.1")}${info.notes ? " · " + esc(info.notes.slice(0, 140)) : ""}</div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="this.closest('#hk-update-banner').remove()">稍后</button>
+      <button class="btn btn-gold" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="openUpdateRelease()">前往下载</button>
+    </div>
+  `;
+}
+
+async function openUpdateRelease() {
+  if (!api() || typeof api().open_release_url !== "function") return;
+  const url = (state.updateInfo && state.updateInfo.releaseUrl) || "";
+  await api().open_release_url(url);
 }
 
 async function pollLoop() {

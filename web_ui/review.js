@@ -55,6 +55,7 @@ function invalidateAnalysisHistory() {
   matchReview.list = null;
   matchReview.detail = null;
   eloAnalysis.data = null;
+  if (typeof invalidateRecapCache === "function") invalidateRecapCache();
 }
 
 async function refreshAnalysisHistory(count) {
@@ -762,7 +763,7 @@ function renderScatterChartSvg(rows, playerIndex) {
     </div>`;
 }
 
-function renderScoreboardHtml(detail) {
+function renderScoreboardHtml(detail, { playerIndex = matchReview.playerIndex, readOnly = false } = {}) {
   const { match, rows, teams } = detail;
   const maxDmg = Math.max(1, ...rows.map((r) => r.stats.damage ?? 0));
   const augCol = match.supportsAugments ? '<th scope="col">海克斯</th>' : "";
@@ -788,7 +789,8 @@ function renderScoreboardHtml(detail) {
           </thead>
           <tbody>
             ${groupRows.map(({ r, idx }) => {
-              const active = idx === matchReview.playerIndex;
+              const active = idx === playerIndex;
+              const action = readOnly ? "" : `onclick="selectReviewPlayer(${idx}, true)" style="cursor:pointer"`;
               const hs = r.healShield;
               const augCell = match.supportsAugments ? `<td><div class="review-sb-augs">${r.augments.length
                 ? r.augments.map((a) => a.iconUrl
@@ -796,14 +798,14 @@ function renderScoreboardHtml(detail) {
                   : `<span class="mini-tag" style="border-color:${esc(a.rarityColor)}">${esc(a.name)}</span>`).join("")
                 : '<span class="analysis-note">—</span>'}</div></td>` : "";
               return `
-                <tr class="${active ? "review-player-active" : ""}" onclick="selectReviewPlayer(${idx}, true)" style="cursor:pointer">
+                <tr class="${active ? "review-player-active" : ""}" ${action}>
                   <td>
                     <div class="review-sb-player">
                       ${analysisAvatar(r.iconUrl, "avatar-28")}
                       <div>
                         <div class="review-sb-champ">${esc(r.championName)}${r.score != null ? ` <small class="mono" style="color:${esc(r.tierColor)}">${r.score}</small>` : ""}</div>
                         <div class="review-sb-name">
-                          ${r.puuid ? `<button type="button" class="btn-link" onclick="event.stopPropagation();openPlayerHistory('${esc(r.puuid)}', '${esc(r.name)}')">${esc(r.name)}</button>` : esc(r.name)}
+                          ${!readOnly && r.puuid ? `<button type="button" class="btn-link" onclick="event.stopPropagation();openPlayerHistory('${esc(r.puuid)}', '${esc(r.name)}')">${esc(r.name)}</button>` : esc(r.name)}
                         </div>
                       </div>
                     </div>

@@ -30,8 +30,9 @@ import urllib.error
 import urllib.request
 
 import haidou_core as core
+import paths
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = paths.APP_ROOT
 CONF = os.path.join(HERE, "automation.json")
 
 POLL = 0.7               # LCU 轮询间隔（秒）
@@ -69,12 +70,16 @@ DEFAULTS = {
     "auto_runes": False,       # 锁定英雄后自动套用推荐符文
     "auto_spells": False,      # 锁定英雄后自动套用推荐技能
     "flash_pos": "auto",       # auto | D | F
+    "auto_item_set": False,    # 锁定英雄后自动写入局内推荐出装方案
+    "auto_random_skin": False, # 锁定英雄后自动随机已拥有皮肤/炫彩
+    "skin_random_mode": "chroma_first",  # chroma_first | all_owned | chroma_only
     "auto_chat_brief": False,  # 进选人后自动发送一次播报模板到队伍聊天室
 }
 
 BOOL_KEYS = ("enabled", "auto_accept", "auto_honor", "auto_play_again",
              "auto_reconnect", "bench_swap", "auto_trade",
-             "auto_runes", "auto_spells", "auto_chat_brief")
+             "auto_runes", "auto_spells", "auto_item_set", "auto_random_skin",
+             "auto_chat_brief")
 FLOAT_BOUNDS = {
     "accept_delay": (0.0, 8.0),
     "again_delay": (0.0, 12.0),
@@ -82,6 +87,7 @@ FLOAT_BOUNDS = {
 }
 CHOICE_VALUES = {
     "flash_pos": ("auto", "D", "F"),
+    "skin_random_mode": ("chroma_first", "all_owned", "chroma_only"),
 }
 
 
@@ -461,8 +467,13 @@ class Automation:
             if self.cfg.get("auto_trade") and priority:
                 self._do_trades(port, token, cs, by_cell, my_champ, priority)
 
-        # 自动应用符文/召唤师技能（每次己方英雄确定或变更时只执行一次）
-        if my_champ and my_champ != self._cs_applied_cid and (self.cfg.get("auto_runes") or self.cfg.get("auto_spells")):
+        # 自动应用符文/召唤师技能/局内出装/随机换肤（每次己方英雄确定或变更时只执行一次）
+        if my_champ and my_champ != self._cs_applied_cid and (
+            self.cfg.get("auto_runes")
+            or self.cfg.get("auto_spells")
+            or self.cfg.get("auto_item_set")
+            or self.cfg.get("auto_random_skin")
+        ):
             self._cs_applied_cid = my_champ
             try:
                 import lcu_tools
@@ -489,6 +500,27 @@ class Automation:
                     )
                     if res_s.get("ok"):
                         self._log("自动设置技能 → %s/%s" % (res_s.get("spell1Name"), res_s.get("spell2Name")), "ok")
+                if self.cfg.get("auto_item_set"):
+                    app = getattr(self, "app", None)
+                    hx = None
+                    if app is not None:
+                        if hasattr(app, "_ensure_hx"):
+                            hx = app._ensure_hx()
+                        else:
+                            hx = getattr(app, "hx", None)
+                    bb = hx.build(my_champ) if hx else None
+                    if bb:
+                        res_i = lcu_tools.apply_recommended_item_set(
+                            core, my_champ, bb, hero_name=hname, map_id=mid
+                        )
+                        if res_i.get("ok"):
+                            self._log("自动写入局内出装 → %s" % hname, "ok")
+                if self.cfg.get("auto_random_skin"):
+                    res_sk = lcu_tools.randomize_champ_select_skin(
+                        core, mode=self.cfg.get("skin_random_mode", "chroma_first")
+                    )
+                    if res_sk.get("ok"):
+                        self._log("自动随机换肤 → %s" % (res_sk.get("skinName") or hname), "ok")
             except Exception:
                 pass
 

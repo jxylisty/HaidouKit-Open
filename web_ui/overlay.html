@@ -109,6 +109,8 @@
     .ov-mini-btn:hover { background: rgba(11, 198, 227, 0.28); border-color: var(--cyan); }
     .ov-mini-btn.gold { border-color: var(--gold-dim); background: rgba(200, 170, 110, 0.16); color: var(--gold); }
     .ov-mini-btn.gold:hover { background: rgba(200, 170, 110, 0.30); border-color: var(--gold); }
+    .ov-mini-btn.danger { border-color: rgba(232, 64, 87, 0.45); background: rgba(232, 64, 87, 0.12); color: #ff8e9d; flex: 0.65; }
+    .ov-mini-btn.danger:hover { background: rgba(232, 64, 87, 0.28); border-color: #e84057; }
     .bench-eye {
       width: 22px; height: 22px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.12);
       background: rgba(9, 20, 40, 0.7); color: var(--dim); font-size: 11px;
@@ -538,6 +540,44 @@
       else ovToast((r && r.error) || "套用技能失败");
     }
 
+    async function applyItemSet(cid, mapId) {
+      if (!api() || !cid) return;
+      const r = await api().apply_recommended_item_set(cid, mapId || 12);
+      if (r && r.ok) ovToast(`已写入局内出装：${r.title}`);
+      else ovToast((r && r.error) || "写入出装失败");
+    }
+
+    async function randomSkin() {
+      if (!api()) return;
+      const r = await api().randomize_champ_select_skin();
+      if (r && r.ok) ovToast(`已切换：${r.skinName}`);
+      else ovToast((r && r.error) || "随机换肤失败");
+    }
+
+    let dodgeArmedUntil = 0;
+    let dodgeArmTimer = null;
+    async function dodgeChampSelect(btn) {
+      if (!api()) return;
+      const now = Date.now();
+      if (now > dodgeArmedUntil) {
+        dodgeArmedUntil = now + 4000;
+        if (btn) btn.textContent = "确认秒退?";
+        ovToast("4 秒内再次点击即可无痛秒退回大厅（仍计官方秒退冷却）");
+        if (dodgeArmTimer) clearTimeout(dodgeArmTimer);
+        dodgeArmTimer = setTimeout(() => {
+          dodgeArmedUntil = 0;
+          if (btn) btn.textContent = "秒退";
+        }, 4000);
+        return;
+      }
+      dodgeArmedUntil = 0;
+      if (dodgeArmTimer) { clearTimeout(dodgeArmTimer); dodgeArmTimer = null; }
+      if (btn) btn.textContent = "秒退";
+      const r = await api().lcu_dodge_champ_select();
+      if (r && r.ok) ovToast("已无痛秒退回大厅");
+      else ovToast((r && r.error) || "秒退失败");
+    }
+
     function esc(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
 
     function ovIcon(name, size = 11) {
@@ -709,10 +749,11 @@
               <div class="dmg-track"><div class="dmg-fill" style="width:${mh.damage.physical}%;"></div></div>
             ` : `<div class="items-row">${(mh.buildIcons || []).map((i) => i.iconUrl ? `<img class="item-ic" title="${esc(i.name)}" src="${i.iconUrl}" />` : "").join("")}</div>`}
             ${isSelect ? `
-              <div class="ov-action-row">
+              <div class="ov-action-row" style="flex-wrap:wrap;">
                 ${st.hasRunes !== false ? `<button class="ov-mini-btn gold" onclick="applyRunes(${mh.id}, ${mapId})">一键符文</button>` : ""}
                 <button class="ov-mini-btn" onclick="applySpells(${mh.id}, ${mapId})">一键技能(D/F)</button>
-                ${isPreview ? `<button class="ov-mini-btn" style="flex:0.7;" onclick="grabBench(${mh.id})">抢</button>` : ""}
+                <button class="ov-mini-btn" onclick="applyItemSet(${mh.id}, ${mapId})">一键出装</button>
+                ${!isPreview ? `<button class="ov-mini-btn" onclick="randomSkin()">随机换肤</button><button class="ov-mini-btn danger" onclick="dodgeChampSelect(this)" title="选人阶段无痛秒退回大厅（二次点击确认）">秒退</button>` : `<button class="ov-mini-btn" style="flex:0.7;" onclick="grabBench(${mh.id})">抢</button>`}
               </div>
             ` : ""}
           </div>

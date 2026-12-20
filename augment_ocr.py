@@ -37,7 +37,9 @@ import re
 import threading
 import time
 
-OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_augment_cap")
+import paths
+
+OUT_DIR = os.path.join(paths.APP_ROOT, "_augment_cap")
 
 # ---- 门控阈值（基于 2560×1440 / 1920×1080 实测）----------------------------
 VERT_LINES_MIN = 6          # 三选一 14，普通对局 0
@@ -568,8 +570,7 @@ def load_all_augment_names(hx):
     """合并 hexdata.augments 与 assets/augment_map.json，并按去空格长度降序排序。"""
     pool = set(getattr(hx, "augments", {}) or {})
     try:
-        amap_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "assets", "augment_map.json")
+        amap_path = os.path.join(paths.ASSETS_DIR, "augment_map.json")
         if os.path.exists(amap_path):
             with open(amap_path, "r", encoding="utf-8") as f:
                 amap = json.load(f) or {}

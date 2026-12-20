@@ -28,7 +28,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import combinations
 from urllib.parse import quote
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import paths
+
+HERE = paths.APP_ROOT
 TAGS_PATH = os.path.join(HERE, "players.json")
 LOG_PATH = os.path.join(HERE, "encounters.json")
 CACHE_PATH = os.path.join(HERE, "scout_cache.json")

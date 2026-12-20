@@ -28,8 +28,19 @@ const chromaState = {
   data: null,
   loading: false,
   error: "",
-  subTab: "chromas", // "chromas" | "loot"
+  subTab: "chromas", // "chromas" | "loot" | "disenchant"
   page: 1,
+  disenchant: {
+    data: null,
+    loading: false,
+    error: "",
+    onlyOwned: true,
+    keepCount: 1,
+    search: "",
+    busy: false,
+    confirmOpen: false,
+    lastResult: null,
+  },
   scanEpoch: 0,
   forceNextScan: false,
   jobStatusRequested: false,
@@ -103,6 +114,17 @@ function resetChromaStoreState() {
   chromaState.lastReceipt = null;
   chromaState._skinIndex.clear();
   chromaState._chromaIndex.clear();
+  chromaState.disenchant = {
+    data: null,
+    loading: false,
+    error: "",
+    onlyOwned: true,
+    keepCount: 1,
+    search: "",
+    busy: false,
+    confirmOpen: false,
+    lastResult: null,
+  };
 }
 
 function onChromaLcuConnected() {
@@ -300,6 +322,7 @@ function renderChromaStore(box, seq) {
           <div class="seg-group">
             <button class="seg-pill ${chromaState.subTab === "chromas" ? "active" : ""}" onclick="setChromaSubTab('chromas')">精粹炫彩</button>
             <button class="seg-pill ${chromaState.subTab === "loot" ? "active" : ""}" onclick="setChromaSubTab('loot')">碎片联动 (${lootCount})</button>
+            <button class="seg-pill ${chromaState.subTab === "disenchant" ? "active" : ""}" onclick="setChromaSubTab('disenchant')">蓝精粹分解</button>
           </div>
           <button class="btn ${chromaState.strategyOpen ? "btn-accent" : ""}" onclick="toggleChromaStrategy()">${_chromaIcon("bolt", 13)}<span>智能选货</span></button>
           <button class="btn" onclick="openChromaHistory()">购买记录</button>
@@ -312,19 +335,20 @@ function renderChromaStore(box, seq) {
           当前非蓝色精粹商店开放期，目录中暂未检测到以蓝色精粹标价的炫彩。开放后点击「刷新目录」即可立即浏览与选购。
         </div>` : ""}
 
-      ${chromaState.strategyOpen ? _renderStrategyBarHtml(w.blueEssence || 0) : ""}
+      ${chromaState.strategyOpen && chromaState.subTab === "chromas" ? _renderStrategyBarHtml(w.blueEssence || 0) : ""}
 
       ${chromaState.subTab === "chromas" ? _renderChromaControlsHtml() : ""}
 
-      <div class="chroma-workspace ${chromaState.subTab === "loot" ? "is-loot" : ""}">
+      <div class="chroma-workspace ${chromaState.subTab !== "chromas" ? "is-loot" : ""}">
         <div class="chroma-main-col" id="chroma-grid-wrap">
-          ${chromaState.subTab === "chromas" ? _renderChromaGridHtml() : _renderLootGridHtml()}
+          ${chromaState.subTab === "chromas" ? _renderChromaGridHtml() : (chromaState.subTab === "loot" ? _renderLootGridHtml() : _renderDisenchantViewHtml())}
         </div>
         ${chromaState.subTab === "chromas" ? `<aside class="chroma-cart-panel" id="chroma-cart-panel">${_renderCartPanelHtml()}</aside>` : ""}
       </div>
     </div>
     ${chromaState.confirmOpen ? _renderConfirmModalHtml() : ""}
     ${chromaState.historyOpen ? _renderHistoryModalHtml() : ""}
+    ${chromaState.disenchant?.confirmOpen ? _renderDisenchantConfirmHtml() : ""}
   `;
 }
 
@@ -992,6 +1016,9 @@ function setChromaSubTab(tab) {
   chromaState.subTab = tab;
   chromaState.page = 1;
   renderTab();
+  if (tab === "disenchant" && !chromaState.disenchant.data && !chromaState.disenchant.loading) {
+    loadLootDisenchant(false);
+  }
 }
 
 function toggleChromaFlag(key) {
@@ -1278,4 +1305,240 @@ async function openChromaHistory() {
 function closeChromaHistory() {
   chromaState.historyOpen = false;
   renderTab();
+}
+
+
+/* ================================================================ 蓝精粹分解（英雄碎片批量分解 & 符石合成） */
+async function loadLootDisenchant(force = false) {
+  const ds = chromaState.disenchant;
+  if (ds.loading || (!force && ds.data)) return;
+  ds.loading = true;
+  ds.error = "";
+  if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+  try {
+    const r = await api().lcu_get_loot_disenchant();
+    if (r && r.ok) {
+      ds.data = r;
+      ds.error = "";
+      if (chromaState.data && chromaState.data.wallet && typeof r.walletBe === "number") {
+        chromaState.data.wallet.blueEssence = r.walletBe;
+      }
+    } else {
+      ds.error = (r && r.error) || "读取战利品背包失败";
+    }
+  } catch (e) {
+    ds.error = (e && e.message) || "读取战利品背包失败";
+  } finally {
+    ds.loading = false;
+    if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+  }
+}
+
+function _getDisenchantCandidates() {
+  const ds = chromaState.disenchant;
+  const shards = (ds.data && ds.data.shards) ? ds.data.shards : [];
+  const kw = String(ds.search || "").trim().toLowerCase();
+  const keep = Math.max(0, Number(ds.keepCount || 0));
+  const out = [];
+  for (const s of shards) {
+    if (ds.onlyOwned && !s.owned) continue;
+    if (kw && !String(s.name || "").toLowerCase().includes(kw) && !String(s.championId || "").includes(kw)) continue;
+    const sellCount = Math.max(0, Number(s.count || 0) - keep);
+    out.push({
+      ...s,
+      sellCount,
+      sellBe: sellCount * Number(s.disenchantValue || 0),
+    });
+  }
+  return out;
+}
+
+function setDisenchantKeep(n) {
+  chromaState.disenchant.keepCount = Math.max(0, Math.min(2, Number(n) || 0));
+  if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+}
+
+function toggleDisenchantOnlyOwned() {
+  chromaState.disenchant.onlyOwned = !chromaState.disenchant.onlyOwned;
+  if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+}
+
+function onDisenchantSearch(val) {
+  chromaState.disenchant.search = val || "";
+  const wrap = document.getElementById("disenchant-grid-wrap");
+  if (wrap) wrap.innerHTML = _renderDisenchantGridHtml();
+}
+
+function openDisenchantConfirm() {
+  const cands = _getDisenchantCandidates().filter((x) => x.sellCount > 0);
+  if (!cands.length) {
+    showToast("当前筛选下没有可分解的多余英雄碎片");
+    return;
+  }
+  chromaState.disenchant.confirmOpen = true;
+  renderTab();
+}
+
+function closeDisenchantConfirm() {
+  chromaState.disenchant.confirmOpen = false;
+  renderTab();
+}
+
+async function confirmDisenchantShards() {
+  const ds = chromaState.disenchant;
+  if (ds.busy) return;
+  const cands = _getDisenchantCandidates().filter((x) => x.sellCount > 0);
+  if (!cands.length) {
+    ds.confirmOpen = false;
+    renderTab();
+    return;
+  }
+  ds.busy = true;
+  ds.confirmOpen = false;
+  renderTab();
+  try {
+    const payload = cands.map((x) => ({
+      lootName: x.lootName,
+      count: x.sellCount,
+      disenchantValue: x.disenchantValue,
+    }));
+    const r = await api().lcu_disenchant_shards(payload);
+    if (r && r.ok) {
+      ds.lastResult = r;
+      if (chromaState.data && chromaState.data.wallet && typeof r.walletBe === "number") {
+        chromaState.data.wallet.blueEssence = r.walletBe;
+      }
+      showToast(`分解完成：处理 ${r.totalShards || 0} 个碎片，预计获得 +${fmtBe(r.totalBeGained || 0)} 蓝色精粹`);
+      ds.data = null;
+      await loadLootDisenchant(true);
+    } else {
+      showToast((r && r.error) || "批量分解失败");
+    }
+  } catch (e) {
+    showToast((e && e.message) || "批量分解失败");
+  } finally {
+    ds.busy = false;
+    if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+  }
+}
+
+async function doForgeKeyFragments() {
+  const ds = chromaState.disenchant;
+  if (ds.busy) return;
+  ds.busy = true;
+  renderTab();
+  try {
+    const r = await api().lcu_forge_key_fragments();
+    if (r && r.ok) {
+      showToast(`已合成 ${r.keysForged || 0} 把海克斯科技钥匙（剩余碎片 ${r.remainingFragments || 0}）`);
+      ds.data = null;
+      await loadLootDisenchant(true);
+    } else {
+      showToast((r && r.error) || "合成符石失败");
+    }
+  } catch (e) {
+    showToast((e && e.message) || "合成符石失败");
+  } finally {
+    ds.busy = false;
+    if (state.tab === "chroma" && chromaState.subTab === "disenchant") renderTab();
+  }
+}
+
+function _renderDisenchantGridHtml() {
+  const cands = _getDisenchantCandidates();
+  if (!cands.length) {
+    return `
+      <div class="chroma-empty-card">
+        <div class="chroma-empty-title">暂无符合条件的英雄碎片</div>
+        <div class="chroma-empty-sub">可尝试取消「仅拆已拥有英雄」或清空搜索词，或点击「刷新碎片」重新扫描背包。</div>
+      </div>`;
+  }
+  return `
+    <div class="disenchant-grid">
+      ${cands.map((s) => `
+        <div class="disenchant-card ${s.sellCount > 0 ? "is-sellable" : ""}">
+          ${s.tilePath ? `<img class="disenchant-av" src="${esc(lcuAssetUrl(s.tilePath))}" alt="" loading="lazy" />` : `<div class="disenchant-av placeholder"></div>`}
+          <div class="disenchant-info">
+            <div class="disenchant-name">
+              <span>${esc(s.name)}</span>
+              <span class="disenchant-tag ${s.owned ? "owned" : ""}">${s.owned ? "已拥有" : "未拥有"}</span>
+            </div>
+            <div class="disenchant-meta mono">持有 ${s.count} 个 · 单价 ${fmtBe(s.disenchantValue)} BE</div>
+          </div>
+          <div class="disenchant-right">
+            ${s.sellCount > 0
+              ? `<span class="disenchant-gain mono">拆 ${s.sellCount} → +${fmtBe(s.sellBe)}</span>`
+              : `<span class="disenchant-keep">保留中</span>`}
+          </div>
+        </div>
+      `).join("")}
+    </div>`;
+}
+
+function _renderDisenchantViewHtml() {
+  const ds = chromaState.disenchant;
+  if (ds.loading && !ds.data) {
+    return `
+      <div class="chroma-empty-card">
+        <div class="chroma-spinner"></div>
+        <div class="chroma-empty-title">正在读取战利品背包…</div>
+        <div class="chroma-empty-sub">统计可分解的英雄碎片与海克斯符石碎片</div>
+      </div>`;
+  }
+  if (ds.error && !ds.data) {
+    return `
+      <div class="chroma-empty-card">
+        <div class="chroma-empty-title">无法读取战利品背包</div>
+        <div class="chroma-empty-sub">${esc(ds.error)}</div>
+        <button class="btn btn-accent btn-sm" onclick="loadLootDisenchant(true)">重试</button>
+      </div>`;
+  }
+  const d = ds.data || { shards: [], totalShardCount: 0, totalBeValue: 0, keyFragments: 0, craftableKeys: 0 };
+  const cands = _getDisenchantCandidates().filter((x) => x.sellCount > 0);
+  const sellTotalCount = cands.reduce((a, b) => a + b.sellCount, 0);
+  const sellTotalBe = cands.reduce((a, b) => a + b.sellBe, 0);
+
+  return `
+    <div class="disenchant-bar">
+      <div class="disenchant-summary">
+        <span class="pill">英雄碎片 ${d.totalShardCount || 0} 个（总计 ${fmtBe(d.totalBeValue || 0)} BE）</span>
+        <span class="pill ok">本次可拆 ${sellTotalCount} 个 → +${fmtBe(sellTotalBe)} BE</span>
+        <span class="pill gold">符石碎片 ${d.keyFragments || 0}（可合 ${d.craftableKeys || 0} 把钥匙）</span>
+      </div>
+      <div class="disenchant-actions">
+        <input class="input" style="height:32px;width:170px;" value="${esc(ds.search)}" placeholder="搜索英雄名…" oninput="onDisenchantSearch(this.value)" />
+        <label class="chroma-toggle ${ds.onlyOwned ? "active" : ""}" onclick="toggleDisenchantOnlyOwned()">
+          <span>仅拆已拥有英雄</span>
+        </label>
+        <div class="seg-group" title="每个英雄保留的碎片数量，防止误拆升熟练度">
+          ${[0, 1, 2].map((n) => `<button type="button" class="seg-pill ${Number(ds.keepCount) === n ? "active" : ""}" onclick="setDisenchantKeep(${n})">留 ${n} 个</button>`).join("")}
+        </div>
+        ${(d.craftableKeys || 0) > 0 ? `<button class="btn btn-sm" onclick="doForgeKeyFragments()" ${ds.busy ? "disabled" : ""}>合成钥匙 (${d.craftableKeys})</button>` : ""}
+        <button class="btn btn-sm" onclick="loadLootDisenchant(true)" ${ds.loading || ds.busy ? "disabled" : ""}>刷新碎片</button>
+        <button class="btn btn-gold btn-sm" onclick="openDisenchantConfirm()" ${ds.busy || sellTotalCount <= 0 ? "disabled" : ""}>${ds.busy ? "分解中…" : `一键分解 (+${fmtBe(sellTotalBe)})`}</button>
+      </div>
+    </div>
+    <div id="disenchant-grid-wrap">
+      ${_renderDisenchantGridHtml()}
+    </div>`;
+}
+
+function _renderDisenchantConfirmHtml() {
+  const cands = _getDisenchantCandidates().filter((x) => x.sellCount > 0);
+  const cnt = cands.reduce((a, b) => a + b.sellCount, 0);
+  const be = cands.reduce((a, b) => a + b.sellBe, 0);
+  return `
+    <div class="chroma-modal-bg" onclick="if(event.target===this)closeDisenchantConfirm()">
+      <div class="chroma-modal">
+        <div class="chroma-modal-title">确认批量分解英雄碎片</div>
+        <div class="chroma-modal-stat"><span>涉及英雄种类</span><b>${cands.length} 个</b></div>
+        <div class="chroma-modal-stat"><span>分解碎片总数</span><b>${cnt} 个</b></div>
+        <div class="chroma-modal-stat"><span>每英雄保留</span><b>${chromaState.disenchant.keepCount} 个</b></div>
+        <div class="chroma-modal-stat"><span>预计获得蓝色精粹</span><b class="cyan">+${fmtBe(be)} BE</b></div>
+        <div class="chroma-modal-actions">
+          <button class="btn" onclick="closeDisenchantConfirm()">取消</button>
+          <button class="btn btn-gold" onclick="confirmDisenchantShards()">确认分解</button>
+        </div>
+      </div>
+    </div>`;
 }

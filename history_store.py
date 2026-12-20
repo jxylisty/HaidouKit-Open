@@ -706,8 +706,8 @@ class HistoryStore:
             max_spread = max(b_spread, r_spread)
             smurf_alert = f"队内最大分差 {max_spread} 分（可能存在高分段带低分车队或炸鱼号）" if max_spread >= 320 else ""
             if diff is None:
-                fair_label = "未载入本局隐藏分"
-                fair_desc = "点击「补全本局隐藏分」后，可评估双方赛前预期胜率与对位分差。"
+                fair_label = "仅公开战绩模式"
+                fair_desc = "开源版不包含第三方隐藏分数据源，当前展示完整战局评分与贡献度分析。"
                 fair_sev = "dim"
             elif abs(diff) >= 85:
                 strong = "蓝方" if diff > 0 else "红方"
@@ -1718,8 +1718,8 @@ class HistoryStore:
         if not elo_rows:
             return {
                 "analyzedGames": 0,
-                "verdictTitle": "暂无隐藏分样本",
-                "verdictDesc": "点击「补全本页隐藏分」后，即可分析连胜后匹配分差与 ELO 制裁强度。",
+                "verdictTitle": "公开战绩模式",
+                "verdictDesc": "开源版不包含第三方隐藏分数据源，当前仅基于本地公开战绩统计表现与胜率。",
                 "severity": "dim",
                 "avgDiff": 0,
                 "unfavoredGames": 0,
@@ -1811,8 +1811,8 @@ class HistoryStore:
             smurf_alert = "队内最大分差 %d 分（可能存在高分段带低分车队或炸鱼号）" % max_spread
 
         if diff is None:
-            fair_label = "未载入隐藏分（可点击「深度 ELO 分析」拉取 10 人隐藏分）"
-            fair_desc = "当前仅展示了基础战局数据；接入隐藏分后可评估双方匹配公平度与高分低能/低分高能表现。"
+            fair_label = "仅公开战绩模式"
+            fair_desc = "当前仅展示了基础战局数据（开源版不含第三方隐藏分数据源）。"
             fair_sev = "dim"
         elif abs(diff) >= 85:
             strong = "蓝方" if diff > 0 else "红方"

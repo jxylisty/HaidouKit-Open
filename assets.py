@@ -787,24 +787,38 @@ def sync_ddragon_catalog(force=False, root=None, max_age=24 * 3600):
     return {"ok": True, "version": ver, "patch": patch, "champions": len(champions), "items": len(items)}
 
 
-def sync_cdragon_augments(force=False, root=ROOT):
-    """补充斗魂与旧赛季海克斯中文字典及图标 URL（来自 CommunityDragon zh_cn）。"""
+def sync_cdragon_augments(force=False, root=ROOT, max_age=7 * 86400):
+    """补充斗魂与海克斯大乱斗全量中文字典及图标 URL（来自 CommunityDragon zh_cn cherry-augments）。"""
     dst = os.path.join(root, "cdragon_augments.json")
     if not force and _exists(dst) and os.path.getsize(dst) > 100:
-        return {"ok": True, "skipped": True}
-    url = "https://raw.communitydragon.org/latest/cdragon/arena/zh_cn.json"
-    raw = json.loads(_fetch(url, timeout=15).decode("utf-8"))
-    rarity_map = {0: "白银", 1: "黄金", 2: "棱彩"}
+        try:
+            if time.time() - os.path.getmtime(dst) < max_age:
+                with open(dst, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                if isinstance(cached, dict) and len(cached) >= 300:
+                    return {"ok": True, "skipped": True}
+        except Exception:
+            pass
+    url = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/zh_cn/v1/cherry-augments.json"
+    raw = json.loads(_fetch(url, timeout=20).decode("utf-8"))
+    rows = raw if isinstance(raw, list) else (raw.get("augments") or [])
     out = {}
-    for row in (raw.get("augments") or []):
+    for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         aid = str(int(row["id"]))
-        ic = (row.get("iconSmall") or "").lstrip("/").lower()
+        name = (row.get("nameTRA") or row.get("simpleNameTRA") or row.get("name") or row.get("augmentNameId") or "").strip()
+        ic = (row.get("augmentSmallIconPath") or row.get("iconSmall") or "").replace("/lol-game-data/assets/", "").lstrip("/").lower()
+        if ic:
+            icon_url = f"{CDRAGON}/{ic}" if "augmentSmallIconPath" in row else f"https://raw.communitydragon.org/latest/game/{ic}"
+        else:
+            icon_url = ""
+        rarity = LEVEL_CN.get(str(row.get("rarity") or ""), "")
         out[aid] = {
-            "name": str(row.get("name") or f"海克斯 {aid}"),
-            "rarity": rarity_map.get(row.get("rarity"), ""),
-            "iconUrl": f"https://raw.communitydragon.org/latest/game/{ic}" if ic else "",
+            "name": name or f"海克斯 {aid}",
+            "rarity": rarity,
+            "desc": (row.get("summaryDescription") or "").strip(),
+            "iconUrl": icon_url,
         }
     _atomic_write_json(dst, out)
     with _lock:
