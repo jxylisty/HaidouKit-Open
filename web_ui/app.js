@@ -3819,7 +3819,7 @@ async function renderSettings(box, seq) {
         <div class="sync-row">
           <div>
             <div style="font-weight:700;font-size:13px;">GitHub 版本更新</div>
-            <div id="settings-update-meta" style="font-size:11.5px;color:var(--dim);">${state.updateInfo && state.updateInfo.hasUpdate ? `发现新版本 ${esc(state.updateInfo.latestVersion)}（当前 v${esc(state.updateInfo.currentVersion || "1.0.1")}）` : `当前版本 v${esc((state.updateInfo && state.updateInfo.currentVersion) || "1.0.1")}`}</div>
+            <div id="settings-update-meta" style="font-size:11.5px;color:var(--dim);">${state.updateInfo && state.updateInfo.hasUpdate ? `发现新版本 ${esc(state.updateInfo.latestVersion)}（当前 v${esc(state.updateInfo.currentVersion || "1.0.2")}）` : `当前版本 v${esc((state.updateInfo && state.updateInfo.currentVersion) || "1.0.2")}`}</div>
           </div>
           <div style="display:flex;gap:6px;">
             ${state.updateInfo && state.updateInfo.hasUpdate ? `<button class="btn btn-gold" style="height:30px;padding:0 12px;font-size:12px;" onclick="openUpdateRelease()">前往下载</button>` : ""}
@@ -5219,8 +5219,8 @@ async function checkAppUpdate(force = false) {
     const meta = document.getElementById("settings-update-meta");
     if (meta && r) {
       meta.textContent = r.hasUpdate
-        ? `发现新版本 ${r.latestVersion}（当前 v${r.currentVersion || "1.0.1"}）`
-        : (r.ok ? `已是最新版本 v${r.currentVersion || "1.0.1"}` : `检查失败：${r.error || "网络异常"}`);
+        ? `发现新版本 ${r.latestVersion}（当前 v${r.currentVersion || "1.0.2"}）`
+        : (r.ok ? `已是最新版本 v${r.currentVersion || "1.0.2"}` : `检查失败：${r.error || "网络异常"}`);
     }
     if (r && r.hasUpdate) {
       renderUpdateBanner(r);
@@ -5230,7 +5230,7 @@ async function checkAppUpdate(force = false) {
       }
     } else if (force) {
       if (r && r.ok) {
-        showToast(`当前已是最新版本 v${r.currentVersion || "1.0.1"}`);
+        showToast(`当前已是最新版本 v${r.currentVersion || "1.0.2"}`);
         setStatus("已是最新版本", "ok");
       } else {
         showToast((r && r.error) || "检查更新失败，请稍后重试");
@@ -5260,7 +5260,7 @@ function renderUpdateBanner(info) {
       <strong style="color:var(--gold-bright);">发现新版本 ${esc(info.latestVersion)}</strong>
       <button type="button" style="background:none;border:none;color:var(--dim);cursor:pointer;font-size:14px;line-height:1;" onclick="this.closest('#hk-update-banner').remove()">×</button>
     </div>
-    <div style="color:var(--dim);line-height:1.4;max-height:72px;overflow:auto;">当前 v${esc(info.currentVersion || "1.0.1")}${info.notes ? " · " + esc(info.notes.slice(0, 140)) : ""}</div>
+    <div style="color:var(--dim);line-height:1.4;max-height:72px;overflow:auto;">当前 v${esc(info.currentVersion || "1.0.2")}${info.notes ? " · " + esc(info.notes.slice(0, 140)) : ""}</div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="this.closest('#hk-update-banner').remove()">稍后</button>
       <button class="btn btn-gold" style="height:26px;padding:0 10px;font-size:11.5px;" onclick="openUpdateRelease()">前往下载</button>

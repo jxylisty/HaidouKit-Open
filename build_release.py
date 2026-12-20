@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "v1.0.1"
+VERSION = "v1.0.2"
 APP_NAME = "HaidouKit-Open"
 DIST_DIR = os.path.join(ROOT, "dist", APP_NAME)
 ZIP_PATH = os.path.join(ROOT, f"{APP_NAME}-{VERSION}-win64.zip")
@@ -38,6 +38,17 @@ def main():
         "--collect-all", "pythonnet",
         "--collect-all", "clr_loader",
         "--collect-all", "rapidocr_onnxruntime",
+        "--exclude-module", "PyQt5",
+        "--exclude-module", "PyQt6",
+        "--exclude-module", "PySide2",
+        "--exclude-module", "PySide6",
+        "--exclude-module", "qtpy",
+        "--exclude-module", "matplotlib",
+        "--exclude-module", "scipy",
+        "--exclude-module", "pandas",
+        "--exclude-module", "pygame",
+        "--exclude-module", "IPython",
+        "--exclude-module", "jupyter",
         os.path.join(ROOT, "HaidouKit.pyw"),
     ]
     print("Running:", " ".join(cmd))

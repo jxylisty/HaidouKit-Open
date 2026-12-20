@@ -2737,6 +2737,51 @@ async function renderRecapCanvasPng(data) {
     drawFooter(pad, H - 76, innerW);
   }
 
+  // 顶层全息炫光层（对齐预览态 .rc-holo-sheen 的 color-dodge 与径向高光效果）
+  if (recapState.holoFx) {
+    const isHoloTpl = c.style === "holo";
+    ctx.save();
+    _rcRoundRect(ctx, 0, 0, W, H, c.radius);
+    ctx.clip();
+
+    // 1) 斜向金/青/紫彩虹箔片光泽
+    ctx.globalCompositeOperation = "color-dodge";
+    ctx.globalAlpha = isHoloTpl ? 0.68 : 0.48;
+    const foil = ctx.createLinearGradient(0, 0, W, H * 0.85);
+    foil.addColorStop(0.0, "rgba(0,0,0,0)");
+    foil.addColorStop(0.18, "rgba(240,185,65,0.06)");
+    foil.addColorStop(0.42, "rgba(240,185,65,0.28)");
+    foil.addColorStop(0.54, "rgba(11,198,227,0.34)");
+    foil.addColorStop(0.65, "rgba(226,124,255,0.28)");
+    foil.addColorStop(0.84, "rgba(0,0,0,0)");
+    ctx.fillStyle = foil;
+    ctx.fillRect(0, 0, W, H);
+
+    // 2) 左上角径向流光高光（模拟 3D 卡片反光点）
+    const gx = W * 0.30, gy = H * 0.22;
+    const rad = ctx.createRadialGradient(gx, gy, 0, gx, gy, Math.max(W, H) * 0.52);
+    rad.addColorStop(0.0, "rgba(255,255,255,0.34)");
+    rad.addColorStop(0.22, "rgba(11,198,227,0.18)");
+    rad.addColorStop(0.44, "rgba(226,124,255,0.16)");
+    rad.addColorStop(0.72, "rgba(0,0,0,0)");
+    ctx.fillStyle = rad;
+    ctx.fillRect(0, 0, W, H);
+
+    // 3) 极细斜向镜面扫光
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = isHoloTpl ? 0.36 : 0.22;
+    const streak = ctx.createLinearGradient(W * 0.12, 0, W * 0.88, H);
+    streak.addColorStop(0.0, "rgba(255,255,255,0)");
+    streak.addColorStop(0.46, "rgba(255,255,255,0)");
+    streak.addColorStop(0.50, "rgba(255,244,210,0.42)");
+    streak.addColorStop(0.54, "rgba(140,235,255,0.24)");
+    streak.addColorStop(0.58, "rgba(255,255,255,0)");
+    streak.addColorStop(1.0, "rgba(255,255,255,0)");
+    ctx.fillStyle = streak;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+
   return canvas.toDataURL("image/png");
 }
 

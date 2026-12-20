@@ -12,7 +12,7 @@ import urllib.request
 REPO = "jxylisty/HaidouKit-Open"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 DEFAULT_TTL = 12 * 3600
 UA = {"User-Agent": f"HaidouKit-Open/{APP_VERSION}", "Accept": "application/vnd.github+json"}
 

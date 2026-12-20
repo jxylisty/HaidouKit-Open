@@ -18,7 +18,12 @@ APP_ROOT = (
     else os.path.dirname(os.path.abspath(__file__))
 )
 
-WEB_DIR = os.path.join(BUNDLE_ROOT, "web_ui")
+_EXT_WEB_DIR = os.path.join(APP_ROOT, "web_ui")
+WEB_DIR = (
+    _EXT_WEB_DIR
+    if os.path.isfile(os.path.join(_EXT_WEB_DIR, "index.html"))
+    else os.path.join(BUNDLE_ROOT, "web_ui")
+)
 APP_ICON_PATH = os.path.join(BUNDLE_ROOT, "assets", "haidoukit.ico")
 if not os.path.exists(APP_ICON_PATH):
     APP_ICON_PATH = os.path.join(APP_ROOT, "assets", "haidoukit.ico")

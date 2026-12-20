@@ -1962,7 +1962,8 @@ class BridgeAPI:
 
     def recap_save_png(self, data_url, filename=None, use_dialog=False):
         try:
-            if use_dialog and self.win is not None:
+            win = getattr(self, "_main_win", None)
+            if use_dialog and win is not None:
                 try:
                     import webview
                     save_name = os.path.basename(str(filename or "HaidouRecap.png"))
@@ -1970,7 +1971,7 @@ class BridgeAPI:
                         save_name += ".png"
                     default_dir = os.path.join(_paths.APP_ROOT, "exports", "recap")
                     _paths.ensure_dir(default_dir)
-                    chosen = self.win.create_file_dialog(
+                    chosen = win.create_file_dialog(
                         webview.SAVE_DIALOG,
                         directory=default_dir,
                         save_filename=save_name,
