@@ -99,8 +99,20 @@
 
 ### 方式一：直接下载便携版（Windows 推荐）
 
-1. 前往 [Releases](https://github.com/jxylisty/HaidouKit-Open/releases) 下载最新的 `HaidouKit-Open-v1.0.0-win64.zip`。
-2. 解压到任意目录，双击 `HaidouKit-Open.exe` 即可运行（首次启动会自动在后台拉取 DataDragon 与海克斯公开目录）。
+1. 前往 [Releases](https://github.com/jxylisty/HaidouKit-Open/releases) 下载最新的 `HaidouKit-Open-v1.0.2-win64.zip`。
+2. **先整包解压**（不要直接在压缩包内双击运行，也不要只拖出 exe），然后双击 `HaidouKit-Open.exe` 即可运行（首次启动会自动在后台拉取 DataDragon 与海克斯公开目录）。
+
+> **💡 双击打不开 / 启动报错排查**
+>
+> - **提示 `Failed to resolve Python.Runtime.Loader.Initialize from ...\Python.Runtime.dll`**：
+>   这是 Windows 对网络下载的压缩包加上了“锁定”标记，导致 .NET Framework 拒绝加载该 DLL。
+>   - **方法 A（推荐）**：右键下载的 zip 文件 → **属性** → 勾选底部的 **「解除锁定」** → 确定，再重新解压到纯英文路径（如 `D:\HaidouKit-Open`）。
+>   - **方法 B（已解压）**：在解压后的 `HaidouKit-Open` 文件夹地址栏输入 `powershell` 回车，运行：
+>     ```powershell
+>     Get-ChildItem -Recurse | Unblock-File
+>     ```
+> - **杀软 / Defender 误报**：未签名程序偶尔会被拦截或隔离 `_internal\pythonnet\runtime\Python.Runtime.dll`，确认文件存在并将目录加入白名单后重试。
+> - **环境缺失（常见于精简版 Win10）**：确保已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 与 **.NET Framework 4.7.2+**（建议 4.8）。
 
 ### 方式二：源码运行
 
@@ -124,7 +136,7 @@ pip install pyinstaller
 python build_release.py
 ```
 
-打包产物将输出在 `dist/HaidouKit-Open/` 与 `HaidouKit-Open-v1.0.0-win64.zip`。
+打包产物将输出在 `dist/HaidouKit-Open/` 与 `HaidouKit-Open-v1.0.2-win64.zip`。
 
 ---
 
