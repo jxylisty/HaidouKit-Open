@@ -29,6 +29,7 @@ if not os.path.exists(APP_ICON_PATH):
     APP_ICON_PATH = os.path.join(APP_ROOT, "assets", "haidoukit.ico")
 
 ASSETS_DIR = os.path.join(APP_ROOT, "assets")
+DATA_DIR = os.path.join(APP_ROOT, "data")
 STATE_DIR = os.path.join(APP_ROOT, "state")
 TENCENT_DIR = os.path.join(ASSETS_DIR, "tencent")
 AUGMENT_STATS_DIR = os.path.join(ASSETS_DIR, "augment_stats")
@@ -73,6 +74,6 @@ def summary():
 
 if __name__ == "__main__":
     import json
-    for d in (ASSETS_DIR, STATE_DIR, TENCENT_DIR, AUGMENT_STATS_DIR, MAYHEMMETA_DIR):
+    for d in (ASSETS_DIR, DATA_DIR, STATE_DIR, TENCENT_DIR, AUGMENT_STATS_DIR, MAYHEMMETA_DIR):
         ensure_dir(d)
     print(json.dumps(summary(), ensure_ascii=False, indent=2))

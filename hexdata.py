@@ -100,6 +100,7 @@ class HexData:
         self.benchmarks = {}
         self.insights = {}
         self._name_to_id = {}
+        self._cache = {}
         self.patch = "?"
         self.loaded = False
         self.errors = []
@@ -120,6 +121,7 @@ class HexData:
             self.items = {}
             self.item_prices = {}
             self._name_to_id = {}
+            self._cache = {}
 
             a = _assets.get(self.dir) if _assets is not None else None
             if a is not None:
@@ -240,6 +242,54 @@ class HexData:
         if k in self.heroes:
             return self.heroes[k]
         return None
+
+    def _rank_tables(self):
+        rmap = self._cache.get("hero_rank_map")
+        tmap = self._cache.get("hero_tier_map")
+        if rmap is not None and tmap is not None:
+            return rmap, tmap, self._cache.get("hero_rank_total", 0)
+        ranked = sorted(
+            (x for x in self.hero_list if x.get("name")),
+            key=lambda x: -(x.get("win_rate") or 0.0),
+        )
+        n = len(ranked)
+        rmap = {}
+        tmap = {}
+        for idx, item in enumerate(ranked, 1):
+            nm = item["name"]
+            rmap[nm] = idx
+            if idx <= n * 0.06:
+                t = "T0"
+            elif idx <= n * 0.18:
+                t = "T1"
+            elif idx <= n * 0.42:
+                t = "T2"
+            elif idx <= n * 0.75:
+                t = "T3"
+            else:
+                t = "T4"
+            tmap[nm] = t
+        self._cache["hero_rank_map"] = rmap
+        self._cache["hero_tier_map"] = tmap
+        self._cache["hero_rank_total"] = n
+        return rmap, tmap, n
+
+    def hero_rank(self, cid_or_name):
+        """按全服大乱斗胜率返回 (rank, total)，未知返回 (None, 0)。"""
+        h = self.hero(cid_or_name)
+        if not h or not h.get("name"):
+            return None, 0
+        rmap, _tmap, total = self._rank_tables()
+        rk = rmap.get(h["name"])
+        return (rk, total) if rk else (None, 0)
+
+    def hero_tier(self, cid_or_name):
+        """按全服大乱斗胜率分位返回英雄梯度 ('T0'..'T4')，未知返回 ''。"""
+        h = self.hero(cid_or_name)
+        if not h or not h.get("name"):
+            return ""
+        _rmap, tmap, _total = self._rank_tables()
+        return tmap.get(h["name"], "")
 
     def champion_id(self, name):
         if name is None:

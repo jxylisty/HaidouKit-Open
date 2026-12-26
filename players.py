@@ -828,19 +828,327 @@ def _detect_special_premade(group, games_dict):
     return emperor_team, damage_team
 
 
-def analyze(ctx, core, max_games=SCOUT_GAMES):
-    """侦查当前对局：预组队 + 英雄使用记录。
+def _extract_player_game_records(puuid, recent_games, limit=10):
+    """把 SGP / LCU 对局列表归一化为统一的单场表现记录。"""
+    if not puuid or not recent_games:
+        return []
+    try:
+        import history_store as _hs_mod
+        _HS = _hs_mod.HistoryStore
+    except Exception:
+        _HS = None
+
+    records = []
+    seen_gid = set()
+    for g in recent_games:
+        if not isinstance(g, dict):
+            continue
+        gid = g.get("gameId")
+        if gid is not None:
+            sgid = str(gid)
+            if sgid in seen_gid:
+                continue
+            seen_gid.add(sgid)
+
+        # Case 1: SGP normalized game dict (has participants list)
+        if isinstance(g.get("participants"), list):
+            if g.get("isRemake"):
+                continue
+            qid = g.get("queueId")
+            if qid in _CUSTOM_QUEUES:
+                continue
+            dur = int(g.get("durationSeconds") or g.get("duration") or 0)
+            if 0 < dur < _REMAKE_MAX_SECONDS:
+                continue
+            parts = g["participants"]
+            me_part = next((p for p in parts if isinstance(p, dict) and p.get("puuid") == puuid), None)
+            if not me_part:
+                continue
+            tid = me_part.get("teamId")
+            k = int(me_part.get("kills") or 0)
+            d = int(me_part.get("deaths") or 0)
+            a = int(me_part.get("assists") or 0)
+            win = me_part.get("win")
+            if win is None:
+                continue
+            kda = (k + a) / max(1, d)
+            dur_min = max(1.0, dur / 60.0) if dur > 0 else 15.0
+            dpm = d / dur_min
+
+            totals = None
+            has_rich = any(
+                me_part.get(field) is not None
+                for field in ("damageTaken", "heal", "shieldTeam", "ccTime")
+            )
+            if _HS is not None and has_rich and tid is not None:
+                by_tid = _HS._team_totals(parts)
+                totals = by_tid.get(tid)
+                perf = float(_HS._calc_perf_score(me_part, totals or {}))
+            else:
+                team_kills = sum(int(p.get("kills") or 0) for p in parts if isinstance(p, dict) and p.get("teamId") == tid)
+                totals = {"kills": team_kills} if team_kills > 0 else None
+                perf = min(92.0, max(15.0, kda * 11.5 + (14.0 if win else 0.0) - d * 1.1))
+
+            tk = (totals or {}).get("kills") or 0
+            kp = ((k + a) / tk) if tk > 0 else None
+            records.append({
+                "ts": int(g.get("gameCreation") or g.get("ts") or 0),
+                "championId": me_part.get("championId"),
+                "win": bool(win),
+                "kills": k,
+                "deaths": d,
+                "assists": a,
+                "kda": kda,
+                "deathsPerMin": dpm,
+                "kp": kp,
+                "perf": perf,
+            })
+
+        # Case 2: LCU _norm_detail game dict (has players dict)
+        elif isinstance(g.get("players"), dict):
+            qid = g.get("queue")
+            if qid in _CUSTOM_QUEUES:
+                continue
+            dur = int(g.get("duration") or 0)
+            if 0 < dur < _REMAKE_MAX_SECONDS:
+                continue
+            ps = g["players"]
+            me_part = ps.get(puuid)
+            if not isinstance(me_part, dict) or me_part.get("win") is None:
+                continue
+            tid = me_part.get("team")
+            k = int(me_part.get("kills") or 0)
+            d = int(me_part.get("deaths") or 0)
+            a = int(me_part.get("assists") or 0)
+            win = bool(me_part.get("win"))
+            kda = (k + a) / max(1, d)
+            dur_min = max(1.0, dur / 60.0) if dur > 0 else 15.0
+            dpm = d / dur_min
+            team_kills = sum(int(p.get("kills") or 0) for p in ps.values() if isinstance(p, dict) and p.get("team") == tid)
+            kp = ((k + a) / team_kills) if team_kills > 0 else None
+            perf = min(92.0, max(15.0, kda * 11.5 + (14.0 if win else 0.0) - d * 1.1))
+            records.append({
+                "ts": int(g.get("ts") or 0),
+                "championId": me_part.get("championId"),
+                "win": win,
+                "kills": k,
+                "deaths": d,
+                "assists": a,
+                "kda": kda,
+                "deathsPerMin": dpm,
+                "kp": kp,
+                "perf": perf,
+            })
+
+        # Case 3: Flat summary row
+        elif g.get("win") is not None:
+            k = int(g.get("kills") or 0)
+            d = int(g.get("deaths") or 0)
+            a = int(g.get("assists") or 0)
+            win = bool(g.get("win"))
+            kda = (k + a) / max(1, d)
+            perf = min(92.0, max(15.0, kda * 11.5 + (14.0 if win else 0.0) - d * 1.1))
+            records.append({
+                "ts": int(g.get("ts") or 0),
+                "championId": g.get("championId"),
+                "win": win,
+                "kills": k,
+                "deaths": d,
+                "assists": a,
+                "kda": kda,
+                "deathsPerMin": d / 15.0,
+                "kp": None,
+                "perf": perf,
+            })
+
+        if len(records) >= limit:
+            break
+
+    records.sort(key=lambda r: r.get("ts") or 0, reverse=True)
+    return records[:limit]
+
+
+def evaluate_teammate_risk(
+    puuid,
+    cur_player=None,
+    recent_games=None,
+    intel=None,
+    score=None,
+    team_avg_score=None,
+    manual_tag="",
+    manual_note="",
+    seen_count=0,
+):
+    """综合近期表现评估队友状态（坑货 / 红温 / 大腿 / 稳健），输出纯中文标签（无 emoji）。"""
+    records = _extract_player_game_records(puuid, recent_games, limit=10)
+    n = len(records)
+
+    wins = sum(1 for r in records if r["win"])
+    win_rate = round(wins * 100.0 / n) if n else 0
+    r5 = records[:5]
+    r5_wr = round(sum(1 for r in r5 if r["win"]) * 100.0 / len(r5)) if r5 else 0
+    weighted_wr = 0.5 * win_rate + 0.5 * r5_wr
+
+    avg_perf = round(sum(r["perf"] for r in records) / n, 1) if n else 0.0
+    tot_k = sum(r["kills"] for r in records)
+    tot_d = sum(r["deaths"] for r in records)
+    tot_a = sum(r["assists"] for r in records)
+    avg_kda = round((tot_k + tot_a) / max(1, tot_d), 1) if n else 0.0
+    avg_dpm = round(sum(r["deathsPerMin"] for r in records) / n, 2) if n else 0.0
+    kp_vals = [r["kp"] for r in records if r.get("kp") is not None]
+    avg_kp = round(sum(kp_vals) / len(kp_vals), 3) if kp_vals else None
+    low_perf_ratio = round(sum(1 for r in records if r["perf"] < 38.0) / n, 3) if n else 0.0
+
+    streak = 0
+    if records:
+        first_w = bool(records[0]["win"])
+        for r in records:
+            if bool(r["win"]) == first_w:
+                streak += 1
+            else:
+                break
+        if not first_w:
+            streak = -streak
+    elif isinstance(intel, dict) and intel.get("streak"):
+        streak = int(intel["streak"] or 0)
+
+    cur_cid = (cur_player or {}).get("championId")
+    cur_champ_games, cur_champ_wins = 0, 0
+    if cur_cid:
+        for r in records:
+            if r.get("championId") == cur_cid:
+                cur_champ_games += 1
+                if r["win"]:
+                    cur_champ_wins += 1
+
+    state_score = None
+    reasons = []
+    if n >= 4:
+        perf_part = avg_perf * 0.45
+        wr_part = weighted_wr * 0.30
+        if isinstance(score, (int, float)) and isinstance(team_avg_score, (int, float)):
+            elo_delta = max(-7.5, min(7.5, (float(score) - float(team_avg_score)) / 25.0))
+            elo_part = 12.5 + elo_delta
+        else:
+            elo_part = 12.5
+
+        penalty = 0.0
+        if avg_kp is not None and avg_kp < 0.48:
+            penalty += 18.0
+            reasons.append(f"参团偏低 {round(avg_kp * 100)}%")
+        if avg_dpm >= 0.85 and avg_perf < 48.0:
+            penalty += 15.0
+            reasons.append(f"无效死亡偏多 {avg_dpm:.2f}/分")
+        if low_perf_ratio >= 0.40:
+            penalty += 14.0
+            reasons.append(f"低效局占比 {round(low_perf_ratio * 100)}%")
+        stability_part = 12.5 - penalty
+        state_score = round(max(0.0, min(100.0, perf_part + wr_part + elo_part + stability_part)), 1)
+
+    mtag = str(manual_tag or "").strip()
+    manual_badge = mtag if mtag in ("大腿", "熟人") else ""
+
+    if mtag in ("坑", "演员", "挂机"):
+        tier, badge, tone = "blacklist", f"标记·{mtag}", "danger"
+        if manual_note:
+            reasons.insert(0, str(manual_note).strip())
+        else:
+            reasons.insert(0, f"本地黑名单标记为「{mtag}」")
+    elif n < 4:
+        tier, badge, tone = "unknown", "样本不足", "muted"
+    elif isinstance(intel, dict) and intel.get("isSuspectBooster"):
+        tier, badge, tone = "smurf", "疑似代练", "warn"
+        fs = intel.get("flashSwap") or {}
+        if fs.get("label"):
+            reasons.append(fs["label"])
+    elif (
+        (state_score is not None and state_score < 42.0)
+        or (win_rate <= 30 and avg_perf < 48.0)
+        or low_perf_ratio >= 0.40
+        or (avg_kp is not None and avg_kp < 0.45 and avg_perf < 50.0)
+    ):
+        tier, badge, tone = "pitfall", "坑货预警", "danger"
+        if win_rate <= 35:
+            reasons.append(f"近{n}场胜率仅{win_rate}%")
+        if avg_perf < 48.0:
+            reasons.append(f"局均表现分{round(avg_perf)}")
+    elif streak <= -3 and (r5_wr <= 35 or avg_perf < 52.0):
+        tier, badge, tone = "tilt", f"{abs(streak)}连败红温", "warn"
+        reasons.append(f"近期{abs(streak)}连败")
+    elif (
+        (state_score is not None and state_score >= 74.0)
+        or (win_rate >= 65 and avg_perf >= 64.0)
+        or (streak >= 4 and avg_perf >= 60.0)
+    ):
+        tier, badge, tone = "carry", "大腿", "gold"
+        reasons.append(f"近{n}场胜率{win_rate}% · 评分{round(avg_perf)}")
+    else:
+        tier, badge, tone = "steady", "稳健", "normal"
+
+    # 拼装紧凑证据行（适配原生绘制宽度，无 emoji）
+    if tier == "blacklist" and manual_note:
+        evidence = str(manual_note).strip()[:22]
+    elif n >= 4:
+        parts_ev = []
+        if cur_champ_games >= 2:
+            cw_pct = round(cur_champ_wins * 100 / cur_champ_games)
+            parts_ev.append(f"本英雄{cur_champ_games}场{cw_pct}%")
+        else:
+            parts_ev.append(f"近{n}场{win_rate}%")
+        parts_ev.append(f"评分{round(avg_perf)}")
+        if avg_kp is not None and avg_kp < 0.48:
+            parts_ev.append(f"参团{round(avg_kp * 100)}%")
+        elif streak <= -3:
+            parts_ev.append(f"{abs(streak)}连败")
+        elif streak >= 3:
+            parts_ev.append(f"{streak}连胜")
+        else:
+            parts_ev.append(f"KDA {avg_kda:.1f}")
+        evidence = " · ".join(parts_ev[:3])
+    elif isinstance(score, (int, float)):
+        evidence = f"隐藏分 {int(round(score))} · 近期样本少"
+    elif seen_count > 0:
+        evidence = f"遇到过 {seen_count} 次 · 样本不足"
+    else:
+        evidence = "近期对局样本不足"
+
+    return {
+        "tier": tier,
+        "badge": badge,
+        "tone": tone,
+        "manualBadge": manual_badge,
+        "stateScore": state_score,
+        "games": n,
+        "wins": wins,
+        "winRate": win_rate,
+        "recent5WR": r5_wr,
+        "avgPerf": avg_perf,
+        "avgKda": avg_kda,
+        "avgDeathsPerMin": avg_dpm,
+        "avgKP": avg_kp,
+        "lowPerfRatio": low_perf_ratio,
+        "streak": streak,
+        "curChampGames": cur_champ_games,
+        "curChampWins": cur_champ_wins,
+        "evidence": evidence,
+        "reasons": reasons,
+    }
+
+
+def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
+    """侦查当前对局：预组队 + 英雄使用记录 + 队友状态评估。
 
     返回 dict：
       status: ok / partial / local / unavailable / empty
       groups: [{side, puuids, names, size, shared, source}]
       premade: {puuid: group}
       usage: {puuid: [{championId, games, wins, last}]}
+      risk: {puuid: {...}}
       fetched: {...}
     """
+    my_list = (getattr(ctx, "my_slots", None) or getattr(ctx, "my_team", []) or [])
     puuids, seen = [], set()
-    for team in (getattr(ctx, "my_team", []) or [],
-                 getattr(ctx, "their_team", []) or []):
+    for team in (my_list, getattr(ctx, "their_team", []) or []):
         for p in team:
             pu = p.get("puuid")
             if pu and pu not in seen:
@@ -849,14 +1157,14 @@ def analyze(ctx, core, max_games=SCOUT_GAMES):
 
     local_pairs = _local_pairs(puuids)
     out = {"status": "empty", "groups": [], "premade": {}, "usage": {},
-           "intel": {}, "alerts": [],
+           "intel": {}, "risk": {}, "alerts": [],
            "fetched": {"players_ok": 0, "players_fail": 0, "games": 0},
            "local_pairs": len(local_pairs)}
     if len(puuids) < 2:
         return out
 
     player_meta = {}
-    for side, team in (("my", getattr(ctx, "my_team", []) or []),
+    for side, team in (("my", my_list),
                        ("their", getattr(ctx, "their_team", []) or [])):
         for p in team:
             pu = p.get("puuid")
@@ -976,7 +1284,20 @@ def analyze(ctx, core, max_games=SCOUT_GAMES):
     if not got:
         groups = _build_groups(ctx, local_pairs, set())
         alerts = _enrich_groups_and_alerts(groups, {}, {})
-        out.update(status="local", groups=groups, alerts=alerts,
+        risk_map = {}
+        for pu in puuids:
+            pm = player_meta.get(pu) or {}
+            risk_map[pu] = evaluate_teammate_risk(
+                pu,
+                cur_player=pm,
+                recent_games=None,
+                intel={},
+                score=pm.get("score"),
+                manual_tag=pm.get("_tag") or "",
+                manual_note=pm.get("_note") or "",
+                seen_count=pm.get("_seen") or 0,
+            )
+        out.update(status="local", groups=groups, alerts=alerts, risk=risk_map,
                    premade={pu: g for g in groups for pu in g["puuids"]})
         out["usage"] = _usage_from_log(puuids)
         return out
@@ -988,6 +1309,43 @@ def analyze(ctx, core, max_games=SCOUT_GAMES):
         lobby = set()
     # 只保留当前对局里的人（房间可能还留着上一把的人）
     lobby &= set(puuids)
+
+    # 优先走 SGP 批量拉取我方成员近期完整战绩（1 次请求拿全套伤害/承伤/治疗/队伍总计）
+    sgp_games_by_pu = {}
+    my_puuids = [
+        p.get("puuid")
+        for p in my_list
+        if isinstance(p, dict) and p.get("puuid")
+    ]
+    if my_puuids:
+        try:
+            import history_store as _hs_mod
+            hs_inst = _hs_mod.HistoryStore.get()
+            def _fetch_sgp_one(pu):
+                raw_list = _hs_mod.HistoryStore._fetch_sgp_games(
+                    core, port, token, pu, max(12, int(max_games)), region
+                )
+                if raw_list is None:
+                    return None
+                normed = []
+                for rg in raw_list:
+                    ng = hs_inst._norm_sgp_game(rg)
+                    if ng:
+                        normed.append(ng)
+                return normed
+
+            with ThreadPoolExecutor(max_workers=5) as ex:
+                futs = {ex.submit(_fetch_sgp_one, pu): pu for pu in my_puuids}
+                for fut in as_completed(futs):
+                    pu = futs[fut]
+                    try:
+                        res = fut.result()
+                        if res is not None:
+                            sgp_games_by_pu[pu] = res
+                    except Exception:
+                        pass
+        except Exception:
+            sgp_games_by_pu = {}
 
     summaries, ok, fail = {}, 0, 0
     try:
@@ -1049,12 +1407,47 @@ def analyze(ctx, core, max_games=SCOUT_GAMES):
     if not any(usage.values()):
         usage = _usage_from_log(puuids)
 
+    my_scores = [
+        float(p["score"])
+        for p in (getattr(ctx, "my_team", []) or [])
+        if isinstance(p, dict) and isinstance(p.get("score"), (int, float))
+    ]
+    team_avg_score = (sum(my_scores) / len(my_scores)) if my_scores else None
+
     intel_map = {}
+    risk_map = {}
     for pu in puuids:
-        intel_map[pu] = _analyze_player_intel(pu, player_meta.get(pu), summaries.get(pu), games)
+        it = _analyze_player_intel(pu, player_meta.get(pu), summaries.get(pu), games)
+        pm = player_meta.get(pu) or {}
+        # 优先使用 SGP 完整对局数据，缺失时退回 LCU 详情与摘要
+        src_games = sgp_games_by_pu.get(pu)
+        if not src_games:
+            lcu_list = []
+            for row in (summaries.get(pu) or []):
+                gid = row.get("gameId")
+                if gid in games:
+                    lcu_list.append(games[gid])
+                else:
+                    lcu_list.append(row)
+            src_games = lcu_list
+        rk = evaluate_teammate_risk(
+            pu,
+            cur_player=pm,
+            recent_games=src_games,
+            intel=it,
+            score=pm.get("score"),
+            team_avg_score=team_avg_score,
+            manual_tag=pm.get("_tag") or "",
+            manual_note=pm.get("_note") or "",
+            seen_count=pm.get("_seen") or 0,
+        )
+        it["risk"] = rk
+        intel_map[pu] = it
+        risk_map[pu] = rk
+
     alerts = _enrich_groups_and_alerts(groups, intel_map, games)
 
-    if ok == 0:
+    if ok == 0 and not sgp_games_by_pu:
         status = "local" if groups else "unavailable"
     elif fail or len(games) == 0:
         status = "partial"
@@ -1063,9 +1456,10 @@ def analyze(ctx, core, max_games=SCOUT_GAMES):
 
     out.update(status=status, groups=groups,
                premade={pu: g for g in groups for pu in g["puuids"]},
-               usage=usage, intel=intel_map, alerts=alerts,
+               usage=usage, intel=intel_map, risk=risk_map, alerts=alerts,
                fetched={"players_ok": ok, "players_fail": fail,
-                        "games": len(games), "game_ids": len(ordered)})
+                        "games": len(games), "game_ids": len(ordered),
+                        "sgp_ok": len(sgp_games_by_pu)})
     return out
 
 

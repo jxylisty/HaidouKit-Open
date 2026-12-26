@@ -70,14 +70,20 @@ def _extract_synergy_items(hero_aug_items, default_baseline):
             if iid <= 0 or ig <= 0 or not (0 <= iw <= ig):
                 continue
             iwr = iw / ig
-            delta = iwr - base_wr
-            smooth = delta * ig / (ig + 300.0)
+            ctrl = it.get("control") or {}
+            cg = int(ctrl.get("games") or 0)
+            cw = int(ctrl.get("wins") or 0)
+            ctrl_wr = (cw / cg) if cg > 0 and 0 <= cw <= cg else None
+            delta_vs_base = iwr - base_wr
+            delta_ctrl = (iwr - ctrl_wr) if ctrl_wr is not None else delta_vs_base
+            smooth = delta_ctrl * ig / (ig + 300.0)
             candidates.append({
                 "itemId": iid,
                 "name": str(it.get("name") or ""),
                 "games": ig,
                 "winRate": round(iwr, 4),
-                "deltaWinRate": round(delta, 4),
+                "deltaWinRate": round(delta_ctrl, 4),
+                "deltaVsControl": round(delta_ctrl, 4),
                 "_low": bool(it.get("low_sample")),
                 "_smooth": smooth,
             })

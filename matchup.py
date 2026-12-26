@@ -42,7 +42,10 @@ class MatchContext:
     """一次对局的完整上下文。"""
 
     def __init__(self, phase, game_id, queue_id, queue_name,
-                 my_team, their_team, me_puuid=None):
+                 my_team, their_team, me_puuid=None,
+                 bench_enabled=False, bench_champions=None,
+                 local_cell_id=None, my_slots=None,
+                 allow_subset_picks=False, subset_champions=None):
         self.phase = phase
         self.game_id = game_id
         self.queue_id = queue_id
@@ -50,6 +53,12 @@ class MatchContext:
         self.my_team = my_team          # [{puuid, championId, name, ...}]
         self.their_team = their_team
         self.me_puuid = me_puuid
+        self.bench_enabled = bool(bench_enabled)
+        self.bench_champions = list(bench_champions or [])
+        self.local_cell_id = local_cell_id
+        self.my_slots = list(my_slots) if my_slots is not None else list(my_team)
+        self.allow_subset_picks = bool(allow_subset_picks)
+        self.subset_champions = list(subset_champions or [])
 
     @property
     def all_puuids(self):
@@ -85,6 +94,29 @@ class MatchContext:
         ))
         return self.game_id, pairs
 
+    @property
+    def overlay_key(self):
+        """原生选人叠加层刷新键：覆盖阵容、备战席顺序、双招与分路变更。"""
+        slots = tuple(
+            (
+                str(p.get("puuid") or ""),
+                int(p.get("championId") or 0),
+                int(p.get("pickIntent") or 0),
+                int(p.get("spell1Id") or 0),
+                int(p.get("spell2Id") or 0),
+                str(p.get("assignedPosition") or ""),
+            )
+            for p in (self.my_slots or self.my_team)
+        )
+        return (
+            self.lineup_key,
+            self.bench_enabled,
+            tuple(self.bench_champions),
+            self.allow_subset_picks,
+            tuple(self.subset_champions),
+            slots,
+        )
+
     def my_player(self):
         """按 me_puuid 精确定位「我」。
 
@@ -118,6 +150,8 @@ QUEUE_NAMES = {
     1700: "斗魂竞技场",
     1900: "无限火力",
     450: "极地大乱斗",
+    2400: "海克斯大乱斗",
+    3270: "海克斯大乱斗",
     720: "克隆大作战",
     1300: "终极魔典",
     1400: "终极魔典",
@@ -164,25 +198,67 @@ def local_champ_select_player(session, me_puuid=None):
     return None
 
 
-def champ_select_context(session, me_puuid=None, queue_id=None):
+def champ_select_context(session, me_puuid=None, queue_id=None, subset_champions=None):
     if not isinstance(session, dict):
         return None
     me = local_champ_select_player(session, me_puuid)
     if me:
         me_puuid = me.get("puuid") or me_puuid
+    raw_my = list(session.get("myTeam") or [])
+    raw_my.sort(key=lambda p: (p.get("cellId") is None, p.get("cellId") or 0) if isinstance(p, dict) else (True, 0))
     mine = []
-    for player in session.get("myTeam") or []:
+    my_slots = []
+    for player in raw_my:
+        if not isinstance(player, dict):
+            continue
+        normalized = _norm_player(player)
+        if player is me and me_puuid:
+            normalized["puuid"] = me_puuid
+        if player.get("championId") or player.get("championPickIntent") or player.get("puuid") or player is me:
+            my_slots.append(normalized)
         if player.get("championId"):
-            normalized = _norm_player(player)
-            if player is me:
-                normalized["puuid"] = me_puuid
             mine.append(normalized)
-    theirs = [_norm_player(p) for p in session.get("theirTeam") or [] if p.get("championId")]
-    if not (mine or theirs):
+    theirs = [_norm_player(p) for p in session.get("theirTeam") or [] if isinstance(p, dict) and p.get("championId")]
+    if not (mine or theirs or my_slots):
         return None
+    bench_enabled = bool(session.get("benchEnabled"))
+    bench_champions = []
+    for bc in (session.get("benchChampions") or []):
+        bcid = bc.get("championId") if isinstance(bc, dict) else bc
+        try:
+            bcid_int = int(bcid)
+        except (TypeError, ValueError):
+            continue
+        if bcid_int > 0:
+            bench_champions.append(bcid_int)
+
+    allow_subset = bool(session.get("allowSubsetChampionPicks"))
+    subset_ids = []
+    me_unpicked = bool(me is not None and not int(me.get("championId") or 0))
+    if allow_subset and me_unpicked and isinstance(subset_champions, list):
+        seen_sub = set()
+        for raw_id in subset_champions:
+            try:
+                cid_int = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if cid_int > 0 and cid_int not in seen_sub:
+                seen_sub.add(cid_int)
+                subset_ids.append(cid_int)
+        if not (2 <= len(subset_ids) <= 4):
+            subset_ids = []
+
     queue = session.get("queue")
     qid = (queue.get("id") if isinstance(queue, dict) else None) or queue_id
-    return MatchContext("ChampSelect", None, qid, _queue_name(qid), mine, theirs, me_puuid)
+    return MatchContext(
+        "ChampSelect", None, qid, _queue_name(qid), mine, theirs, me_puuid,
+        bench_enabled=bench_enabled,
+        bench_champions=bench_champions,
+        local_cell_id=session.get("localPlayerCellId"),
+        my_slots=my_slots,
+        allow_subset_picks=allow_subset,
+        subset_champions=subset_ids,
+    )
 
 
 def read_from_lcu(core, *, timeout=None):
@@ -231,7 +307,19 @@ def read_from_lcu(core, *, timeout=None):
     # 2) champ select
     cs = core.lcu_get(port, token, "/lol-champ-select/v1/session", timeout=timeout or 8)
     if isinstance(cs, dict):
-        return champ_select_context(cs, read_my_puuid(), queue_id)
+        me_puuid = read_my_puuid()
+        subset_list = None
+        if cs.get("allowSubsetChampionPicks"):
+            me_cs = local_champ_select_player(cs, me_puuid)
+            if me_cs is not None and not int(me_cs.get("championId") or 0):
+                sub = core.lcu_get(port, token, "/lol-lobby-team-builder/champ-select/v1/subset-champion-list", timeout=timeout or 4)
+                if not (isinstance(sub, list) and 2 <= len(sub) <= 4):
+                    sub2 = core.lcu_get(port, token, "/lol-champ-select/v1/pickable-champion-ids", timeout=timeout or 4)
+                    if isinstance(sub2, list) and 2 <= len(sub2) <= 4:
+                        sub = sub2
+                if isinstance(sub, list):
+                    subset_list = sub
+        return champ_select_context(cs, me_puuid, queue_id, subset_champions=subset_list)
 
     return None
 
@@ -250,6 +338,8 @@ def _norm_player(p):
         "teamParticipantId": p.get("teamParticipantId"),
         "spell1Id": p.get("spell1Id"),
         "spell2Id": p.get("spell2Id"),
+        "assignedPosition": str(p.get("assignedPosition") or "").lower(),
+        "pickIntent": int(p.get("championPickIntent") or 0),
     }
 
 

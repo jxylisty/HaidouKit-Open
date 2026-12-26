@@ -56,6 +56,10 @@ const state = {
   moodHudEnabled: true,
   moodHudPos: "client_center",
   moodHudEveryWin: true,
+  csOverlayEnabled: true,
+  csOverlayBench: true,
+  csOverlayTeam: true,
+  csOverlaySpells: true,
   _renderSeq: 0,
   boot: null,
   match: null,
@@ -74,6 +78,8 @@ const state = {
   regionOptions: [],
   // 局内海克斯识别状态
   augStatus: null,
+  synergySummary: null,
+  synergySyncing: false,
   // LeagueAkari 离线战绩查询状态
   historyInitDone: false, historyInitPending: null, historyEpoch: 0, historyStats: null,
   historyTabs: [],       // [{puuid, label, isSelf}]
@@ -605,6 +611,10 @@ function syncCtrlSwitches() {
   sw("sw-auto-jump", state.autoJumpMatch);
   sw("sw-mood-hud", state.moodHudEnabled);
   sw("sw-mood-every-win", state.moodHudEveryWin);
+  sw("sw-cs-ov", state.csOverlayEnabled);
+  sw("sw-cs-bench", state.csOverlayBench);
+  sw("sw-cs-team", state.csOverlayTeam);
+  sw("sw-cs-spells", state.csOverlaySpells);
   const dot = document.getElementById("ov-ct-dot");
   if (dot) dot.style.display = state.ovClickThrough ? "inline-block" : "none";
 }
@@ -685,6 +695,38 @@ async function previewMoodHud(kind) {
   } else {
     showToast((r && r.error) || "预览失败");
   }
+}
+
+async function toggleCsOverlay(part) {
+  if (part === "main") state.csOverlayEnabled = !state.csOverlayEnabled;
+  else if (part === "bench") state.csOverlayBench = !state.csOverlayBench;
+  else if (part === "team") state.csOverlayTeam = !state.csOverlayTeam;
+  else if (part === "spells") state.csOverlaySpells = !state.csOverlaySpells;
+  syncCtrlSwitches();
+  if (api()) {
+    await api().set_champ_select_overlay(
+      state.csOverlayEnabled,
+      state.csOverlayBench,
+      state.csOverlayTeam,
+      state.csOverlaySpells
+    );
+  }
+  showToast(state.csOverlayEnabled ? "选人阶段原生绘制设置已更新" : "已关闭选人阶段原生绘制");
+}
+
+async function previewCsOverlay(mode) {
+  if (!api()) return;
+  const r = await api().preview_champ_select_overlay(mode || "aram");
+  if (r && r.ok) showToast(`已在大厅客户端上预览${mode === "sr" ? "峡谷" : "大乱斗"}原生绘制（6 秒）`);
+  else showToast((r && r.error) || "预览失败");
+}
+
+async function syncSpellStatsNow() {
+  if (!api()) return;
+  showToast("正在同步 OP.GG 召唤师技能胜率数据...");
+  const r = await api().sync_spell_stats_now();
+  if (r && r.ok) showToast(`同步完成：大乱斗 ${r.aramCount} 英雄 / 峡谷 ${r.srCount} 英雄 (${r.version})`);
+  else showToast((r && r.error) || "同步失败");
 }
 
 window.jumpToPlayerHistory = async function (puuid) {
@@ -1205,11 +1247,11 @@ async function renderAuto(box, seq) {
         ${renderSwitchItem("auto_play_again", "自动回到房间", "结算后按设定延迟自动回房", againSub)}
 
         <div class="auto-group-title" style="display:flex;align-items:center;justify-content:space-between;">
-          <span>局内海克斯识别（OCR）</span>
-          <span class="pill ${aug.enabled ? "ok" : ""}" style="padding:1px 7px;font-size:11px;font-weight:600;">${aug.enabled ? "运行中" : "已关闭"}</span>
+          <span>局内海克斯与 Tab 辅助</span>
+          <span class="pill ${(aug.enabled || aug.tabHud) ? "ok" : ""}" style="padding:1px 7px;font-size:11px;font-weight:600;">${(aug.enabled || aug.tabHud) ? "运行中" : "已关闭"}</span>
         </div>
         <div style="font-size:11.5px;color:var(--dim);line-height:1.5;margin-bottom:4px;">
-          三选一界面弹出时在卡下原生显示推荐与胜率；<span style="color:var(--warn);">游戏请用「无边框」模式</span>。
+          三选一或按住 Tab 时在游戏内原生显示推荐；<span style="color:var(--warn);">游戏请用「无边框」模式</span>。
         </div>
         <div style="padding:7px 0;border-bottom:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;gap:10px;">
           <div style="min-width:0;">
@@ -1218,18 +1260,34 @@ async function renderAuto(box, seq) {
           </div>
           <div class="switch ${aug.enabled ? "on" : ""}" style="flex-shrink:0;" onclick="toggleAugOcr()"></div>
         </div>
-        <div style="padding:7px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="padding:7px 0;border-bottom:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;gap:10px;">
           <div style="min-width:0;">
             <div style="font-weight:700;font-size:13px;">卡下原生叠加显示</div>
-            <div style="font-size:11.5px;color:var(--dim);">在三张卡下方直接绘制排名、等级与胜率</div>
+            <div style="font-size:11.5px;color:var(--dim);">在三张卡下方直接绘制排名、协同与配装预告</div>
           </div>
           <div class="switch ${aug.overlay ? "on" : ""}" style="flex-shrink:0;" onclick="toggleAugOverlay()"></div>
+        </div>
+        <div style="padding:7px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:13px;">按住 Tab 显示动态胜率与连携出装</div>
+            <div style="font-size:11.5px;color:var(--dim);">仅游戏前台按住 Tab 时贴于记分板下方，松开即隐（只读 2999）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            <button class="btn" style="height:24px;padding:0 8px;font-size:11px;" onclick="previewTabHud()">预览</button>
+            <div class="switch ${aug.tabHud ? "on" : ""}" onclick="toggleTabHud()"></div>
+          </div>
         </div>
         ${aug.enabled ? `
           <div class="mono" style="margin-top:4px;padding:5px 8px;border-radius:7px;background:rgba(1,10,19,0.5);font-size:11px;color:var(--dim);">
             状态 ${esc(aug.state || "-")} · 已抓 ${aug.frames || 0} 帧 · 命中 ${aug.hits || 0} 次
             ${aug.dpiScale && aug.dpiScale !== 1 ? ` · 缩放 ${aug.dpiScale}×` : ""}
             ${aug.detail ? ` · ${esc(aug.detail)}` : ""}
+          </div>
+        ` : ""}
+        ${(aug.pickedAugments && aug.pickedAugments.length) ? `
+          <div style="margin-top:4px;padding:5px 8px;border-radius:7px;background:rgba(1,10,19,0.45);font-size:11px;color:var(--gold);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">本局已选：${aug.pickedAugments.map((x) => esc(x)).join(" / ")}</span>
+            <button class="btn" style="height:20px;padding:0 6px;font-size:10.5px;flex-shrink:0;" onclick="clearPickedAugments()">清空</button>
           </div>
         ` : ""}
       </div>
@@ -3668,6 +3726,58 @@ async function toggleAugOverlay() {
   }
 }
 
+async function toggleTabHud() {
+  const cur = !!(state.augStatus && state.augStatus.tabHud);
+  const r = await api().set_tab_hud(!cur);
+  if (r && r.ok) {
+    showToast(cur ? "已关闭按住 Tab 胜率与连携出装" : "已开启按住 Tab 胜率与连携出装（游戏前台生效）");
+    await refreshAugStatus();
+    renderTab();
+  } else {
+    showToast((r && r.error) || "操作失败");
+  }
+}
+
+async function previewTabHud() {
+  const r = await api().preview_tab_hud(4);
+  if (r && r.ok) {
+    showToast("已弹出 4 秒 Hextech Tab 扩展条预览");
+  } else {
+    showToast((r && r.error) || "预览失败");
+  }
+}
+
+async function clearPickedAugments() {
+  const r = await api().set_picked_augments([]);
+  if (r && r.ok) {
+    await refreshAugStatus();
+    renderTab();
+    showToast("已清空本局已选海克斯记录");
+  }
+}
+
+async function doSyncSynergyData() {
+  if (state.synergySyncing) return;
+  state.synergySyncing = true;
+  renderTab();
+  setStatus("正在拉取并构建海克斯协同与装备联动库…", "warn");
+  showToast("开始更新海克斯协同与装备联动库");
+  try {
+    const r = await api().sync_synergy_data();
+    if (r && r.ok) {
+      state.synergySummary = r;
+      showToast(`协同库已更新：Patch ${r.patch || "?"} · ${r.heroCount || 0} 英雄`);
+      setStatus(`协同库更新完成（v${r.seq || "?"}）`, "ok");
+    } else {
+      showToast((r && r.error) || "更新失败");
+      setStatus("协同库更新失败", "bad");
+    }
+  } finally {
+    state.synergySyncing = false;
+    renderTab();
+  }
+}
+
 async function doSyncMayhemStats() {
   setStatus("正在拉取 AramHex / HexMayhem 173 英雄海克斯胜率…", "warn");
   showToast("开始更新 173 英雄海克斯胜率库");
@@ -3735,6 +3845,20 @@ async function renderSettings(box, seq) {
       if (el) el.textContent = `Patch ${lv2.patch || st2.patch || "?"} · ${st2.heroes || 0} 英雄 / ${st2.augments || 0} 海克斯 / ${st2.items || 0} 装备`;
     }).catch(() => {});
   }
+  if (!state.synergySummary && api() && api().get_synergy_summary) {
+    api().get_synergy_summary().then((sr) => {
+      if (sr && sr.ok) {
+        state.synergySummary = sr;
+        const el = document.getElementById("settings-synergy-meta");
+        if (el) {
+          el.textContent = sr.exists
+            ? `Patch ${sr.patch || "?"} (v${sr.seq || "?"}) · ${sr.heroCount || 0} 英雄 / ${sr.augmentItemLinks || 0} 联动装`
+            : "尚未生成本地协同库（用于 Tab 连携出装与商店分组）";
+        }
+      }
+    }).catch(() => {});
+  }
+  const synSum = state.synergySummary || {};
   const cat = state.manualCatalog || {};
   const st = cat.stats || { patch: "?", heroes: 0, augments: 0, items: 0 };
   const lvMeta = cat.liveMeta || {};
@@ -3760,6 +3884,15 @@ async function renderSettings(box, seq) {
         <div class="ctrl-row"><span>进局自动切到「对局」页</span><div id="sw-auto-jump" class="switch ${state.autoJumpMatch ? "on" : ""}" onclick="toggleAutoJump()"></div></div>
         <div class="ctrl-row"><span>连败降血压 / 胜利庆贺 HUD（客户端穿透）</span><div id="sw-mood-hud" class="switch ${state.moodHudEnabled ? "on" : ""}" onclick="toggleMoodHud()"></div></div>
         <div class="ctrl-row"><span>每赢一局即弹出鼓励横幅（连胜自动升级金光特效）</span><div id="sw-mood-every-win" class="switch ${state.moodHudEveryWin ? "on" : ""}" onclick="toggleMoodEveryWin()"></div></div>
+        <div class="ctrl-row"><span>选人阶段原生绘制总开关（备战席 / 队友画像 / 双招胜率）</span><div id="sw-cs-ov" class="switch ${state.csOverlayEnabled ? "on" : ""}" onclick="toggleCsOverlay('main')"></div></div>
+        <div class="ctrl-row" style="padding-left:14px;"><span>顶部备战席英雄胜率</span><div id="sw-cs-bench" class="switch ${state.csOverlayBench ? "on" : ""}" onclick="toggleCsOverlay('bench')"></div></div>
+        <div class="ctrl-row" style="padding-left:14px;"><span>左侧队友胜率与坑货画像</span><div id="sw-cs-team" class="switch ${state.csOverlayTeam ? "on" : ""}" onclick="toggleCsOverlay('team')"></div></div>
+        <div class="ctrl-row" style="padding-left:14px;"><span>底部召唤师技能推荐与胜率</span><div id="sw-cs-spells" class="switch ${state.csOverlaySpells ? "on" : ""}" onclick="toggleCsOverlay('spells')"></div></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <button class="btn btn-gold" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewCsOverlay('aram')">预览大乱斗</button>
+          <button class="btn btn-accent" style="height:28px;padding:0 10px;font-size:12px;" onclick="previewCsOverlay('sr')">预览峡谷</button>
+          <button class="btn" style="height:28px;padding:0 10px;font-size:12px;" onclick="syncSpellStatsNow()">同步双招胜率</button>
+        </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;">
           <select class="select" style="height:28px;font-size:12px;" onchange="changeMoodHudPos(this.value)">
             <option value="client_center" ${state.moodHudPos === "client_center" ? "selected" : ""}>HUD 位置：LOL 客户端正中偏上（推荐）</option>
@@ -3815,6 +3948,13 @@ async function renderSettings(box, seq) {
             <div style="font-size:11.5px;color:var(--dim);">${mhSum.mayhemCached ? `已缓存 ${mhSum.mayhemCached}/${mhSum.mayhemTotal || 173} 英雄` : "更新 173 英雄海克斯真实胜率"}</div>
           </div>
           <button class="btn btn-gold" style="height:30px;padding:0 12px;font-size:12px;" onclick="doSyncMayhemStats()">更新胜率库</button>
+        </div>
+        <div class="sync-row">
+          <div>
+            <div style="font-weight:700;font-size:13px;">海克斯协同与装备联动库</div>
+            <div id="settings-synergy-meta" style="font-size:11.5px;color:var(--dim);">${synSum.exists ? `Patch ${esc(synSum.patch || "?")} (v${esc(synSum.seq || "?")}) · ${synSum.heroCount || 0} 英雄 / ${synSum.augmentItemLinks || 0} 联动装` : "尚未生成本地协同库（用于 Tab 连携出装与商店分组）"}</div>
+          </div>
+          <button class="btn btn-accent" style="height:30px;padding:0 12px;font-size:12px;" ${state.synergySyncing ? "disabled" : ""} onclick="doSyncSynergyData()">${state.synergySyncing ? "更新中…" : "更新协同库"}</button>
         </div>
         <div class="sync-row">
           <div>
@@ -5202,6 +5342,10 @@ async function bootApp() {
     state.moodHudEnabled = b.cfg.mood_hud_enabled !== false;
     state.moodHudPos = b.cfg.mood_hud_pos || "client_center";
     state.moodHudEveryWin = b.cfg.mood_hud_every_win !== false;
+    state.csOverlayEnabled = b.cfg.champ_select_overlay_enabled !== false;
+    state.csOverlayBench = b.cfg.champ_select_overlay_bench !== false;
+    state.csOverlayTeam = b.cfg.champ_select_overlay_team !== false;
+    state.csOverlaySpells = b.cfg.champ_select_overlay_spells !== false;
   }
   syncCtrlSwitches();
   // 局内识别状态（默认关，只有开了才显示详情）

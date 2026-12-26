@@ -1387,31 +1387,51 @@ def _extract_item_ids(raw_list):
     return out
 
 
-def apply_recommended_item_set(core, champion_id, build_dict, hero_name="", map_id=12):
+def apply_recommended_item_set(core, champion_id, build_dict, hero_name="", map_id=12, custom_blocks=None):
     try:
         cid = int(champion_id)
     except Exception:
         return {"ok": False, "error": "未选中英雄"}
     if cid <= 0:
         return {"ok": False, "error": "无效的英雄 ID"}
-    if not isinstance(build_dict, dict):
-        return {"ok": False, "error": "该英雄暂无可写入的推荐出装"}
 
     blocks = []
     total_items = 0
-    for key, label in (
-        ("starter", "出门装备"),
-        ("core", "核心装备"),
-        ("boots", "鞋子推荐"),
-        ("optional", "可选 / 针对装"),
-    ):
-        ids = _extract_item_ids(build_dict.get(key))
-        if ids:
-            blocks.append({
-                "type": label,
-                "items": [{"id": str(iid), "count": 1} for iid in ids],
-            })
-            total_items += len(ids)
+    if isinstance(custom_blocks, list) and custom_blocks:
+        for blk in custom_blocks:
+            if not isinstance(blk, dict):
+                continue
+            label = str(blk.get("type") or "").strip()
+            raw_items = blk.get("items") or []
+            clean_items = []
+            seen = set()
+            for it in raw_items:
+                iid = str(it.get("id") if isinstance(it, dict) else it or "").strip()
+                if not iid or not iid.isdigit() or iid in seen:
+                    continue
+                seen.add(iid)
+                clean_items.append({"id": iid, "count": 1})
+            if label and clean_items:
+                blocks.append({"type": label, "items": clean_items})
+                total_items += len(clean_items)
+
+    if not blocks:
+        if not isinstance(build_dict, dict):
+            return {"ok": False, "error": "该英雄暂无可写入的推荐出装"}
+
+        for key, label in (
+            ("starter", "出门装备"),
+            ("core", "核心装备"),
+            ("boots", "鞋子推荐"),
+            ("optional", "可选 / 针对装"),
+        ):
+            ids = _extract_item_ids(build_dict.get(key))
+            if ids:
+                blocks.append({
+                    "type": label,
+                    "items": [{"id": str(iid), "count": 1} for iid in ids],
+                })
+                total_items += len(ids)
 
     if not blocks:
         return {"ok": False, "error": "该英雄暂无可写入的推荐出装"}
@@ -2127,6 +2147,60 @@ def dodge_champ_select(core):
     if not ok:
         return {"ok": False, "error": _parse_lcu_err(data, code, "选人秒退失败")}
     return {"ok": True}
+
+
+def pick_subset_champion(core, champion_id):
+    """在海克斯/大乱斗 2选1 或 3选1 阶段通过 LCU 直接选中并锁定指定英雄卡片。"""
+    try:
+        cid = int(champion_id)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "无效英雄 ID"}
+    if cid <= 0:
+        return {"ok": False, "error": "无效英雄 ID"}
+
+    ok_cs, cs, code_cs, err_cs = _lcu_req(core, "/lol-champ-select/v1/session", method="GET", timeout=3.0)
+    if err_cs:
+        return {"ok": False, "error": err_cs}
+    if not ok_cs or not isinstance(cs, dict):
+        return {"ok": False, "error": f"当前不在选人阶段 (HTTP {code_cs})"}
+
+    local_cell = cs.get("localPlayerCellId")
+    target_action = None
+    for group in (cs.get("actions") or []):
+        if not isinstance(group, list):
+            continue
+        for act in group:
+            if not isinstance(act, dict):
+                continue
+            if (
+                act.get("actorCellId") == local_cell
+                and str(act.get("type") or "").lower() == "pick"
+                and not act.get("completed")
+            ):
+                target_action = act
+                break
+        if target_action is not None:
+            break
+
+    if not target_action or target_action.get("id") is None:
+        return {"ok": False, "error": "未找到本地玩家的待选人 Action"}
+
+    aid = int(target_action["id"])
+    ok_p, d_p, code_p, err_p = _lcu_req(
+        core,
+        f"/lol-champ-select/v1/session/actions/{aid}",
+        method="PATCH",
+        body={"championId": cid, "completed": True},
+        timeout=3.0,
+    )
+    if err_p:
+        return {"ok": False, "error": err_p}
+    if not ok_p:
+        return {"ok": False, "error": _parse_lcu_err(d_p, code_p, "选卡失败")}
+
+    # 兜底显式调用 complete，兼容部分客户端版本 PATCH 不自动锁定的情况
+    _lcu_req(core, f"/lol-champ-select/v1/session/actions/{aid}/complete", method="POST", timeout=2.5)
+    return {"ok": True, "championId": cid, "actionId": aid}
 
 
 # ------------------------------------------------------------------ 活动与奖励聚合查询 & 领取

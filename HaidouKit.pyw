@@ -28,6 +28,7 @@ import multiprocessing
 import os
 import platform
 import posixpath
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -841,17 +842,40 @@ class BridgeAPI:
         # 所以做成显式开启，并且不给叠加层加 SetWindowDisplayAffinity。
         self.cfg.setdefault("augment_ocr_enabled", False)
         self.cfg.setdefault("augment_overlay_enabled", False)
+        self.cfg.setdefault("tab_hud_enabled", False)
         self.cfg.setdefault("mood_hud_enabled", True)
         self.cfg.setdefault("mood_hud_pos", "client_center")
         self.cfg.setdefault("mood_hud_every_win", True)
         self.cfg.setdefault("mood_hud_loss_threshold", 3)
         self.cfg.setdefault("mood_hud_win_threshold", 4)
+        self.cfg.setdefault("champ_select_overlay_enabled", True)
+        self.cfg.setdefault("champ_select_overlay_bench", True)
+        self.cfg.setdefault("champ_select_overlay_team", True)
+        self.cfg.setdefault("champ_select_overlay_spells", True)
+        self.cfg.setdefault("champ_select_overlay_offset_x", 0)
+        self.cfg.setdefault("champ_select_overlay_offset_y", 0)
+        self._cs_overlay = None
+        self._cs_overlay_key = None
+        self._cs_preview_until = 0.0
         self._last_mood_game_id = None
         self._manual_catalog_cache = None
         self._aug_ocr = None
         self._aug_bar = None
         self._aug_last = {}
         self._aug_state = {"state": "off", "detail": ""}
+        self._picked_augments = []
+        self._last_aug_cards = []
+        self._last_aug_geo = None
+        self._tab_hud_bar = None
+        self._tab_hud_stop = threading.Event()
+        self._tab_hud_thread = None
+        self._live_cache = {"ts": 0.0, "raw": None}
+        self._offer_active = False
+        self._pending_pick = None
+        self._pick_watch_stop = threading.Event()
+        self._pick_watch_thread = None
+        self._last_live_game_time = 0.0
+        self._tab_preview_seq = 0
         self.me = None
         self.hx = None
         self.ctx = None
@@ -1029,6 +1053,7 @@ class BridgeAPI:
                 self._apply_phase_overlay_policy(phase)
             else:
                 self._last_phase = None
+                self._hide_champ_select_overlay()
             if self.cfg.get("auto", True) and lcu.get("connected"):
                 ctx = MU.read_from_lcu(core)
                 if ctx:
@@ -1044,6 +1069,16 @@ class BridgeAPI:
                     if not same:
                         self._prepare_ctx(ctx)
                         changed = True
+                    elif phase == "ChampSelect" and self.ctx:
+                        # 备战席/召唤师技能/分路/可选卡变更时同步刷新原生叠加层，不重跑侦查
+                        self.ctx.bench_enabled = ctx.bench_enabled
+                        self.ctx.bench_champions = ctx.bench_champions
+                        self.ctx.my_slots = ctx.my_slots
+                        self.ctx.local_cell_id = ctx.local_cell_id
+                        self.ctx.allow_subset_picks = ctx.allow_subset_picks
+                        self.ctx.subset_champions = ctx.subset_champions
+                elif phase != "ChampSelect":
+                    self._hide_champ_select_overlay()
             # 结算阶段自动后台同步战绩到离线缓存
             phase_changed = bool(phase and phase != prev_phase)
             if not self._closing.is_set() and phase_changed and phase in ("WaitingForStats", "PreEndOfGame", "EndOfGame"):
@@ -1060,6 +1095,10 @@ class BridgeAPI:
             if self._score_dirty and self.ctx:
                 self._score_dirty = False
                 changed = True
+            if lcu.get("connected") and phase == "ChampSelect" and self.ctx and self.ctx.phase == "ChampSelect":
+                self._push_champ_select_overlay(self.ctx, force=changed)
+            elif phase != "ChampSelect":
+                self._hide_champ_select_overlay()
             return {
                 "ok": True,
                 "me": self.me if lcu.get("connected") else {"offline": True},
@@ -1124,11 +1163,11 @@ class BridgeAPI:
 
         def _w():
             try:
-                out = players.analyze(ctx, core)
+                out = players.analyze(ctx, core, region=self.cfg.get("region", "HN1"))
                 if isinstance(out, dict) and out.get("status") in ("ok", "partial", "local"):
                     if ctx is self.ctx:
                         ctx.scout = out
-                        # 侦查（预组队 / 英雄使用）完成，同样要推给前端
+                        # 侦查（预组队 / 英雄使用 / 坑货评估）完成，同样要推给前端与原生叠加层
                         self._score_dirty = True
             except Exception:
                 pass
@@ -1285,34 +1324,69 @@ class BridgeAPI:
         tencent_rec = {}
         bad_aug_out = []
         core_builds_out = []
+        recommended_items_out = []
         try:
             import augment_stats as AGS
+            import synergy_runtime as SYNR
+            syn_hero = SYNR.hero_synergy(cid) or {}
+            _, syn_aug_by_id, _ = SYNR.load_synergy_data()
+            syn_aug_items = syn_hero.get("augmentItems") or {}
+            syn_pairs = syn_hero.get("derivedPairs") or {}
+            syn_gems = {str(g.get("augmentId")) for g in (syn_hero.get("bandGems") or [])}
+            for ri in (syn_hero.get("recommendedItems") or [])[:8]:
+                ri_id = ri.get("itemId")
+                recommended_items_out.append({
+                    "id": ri_id,
+                    "name": ri.get("name") or hx.item_name(ri_id) or str(ri_id),
+                    "games": ri.get("games") or 0,
+                    "winRate": ri.get("winRate"),
+                    "deltaWinRate": ri.get("deltaWinRate"),
+                    "iconUrl": asset_url(a.item_icon(ri_id)) if ri_id else "",
+                })
             grouped = AGS.recommend_grouped(cid, per_tier=4)
             for tname, rows in grouped.items():
-                tencent_rec[tname] = [{
-                    "id": r.get("augmentId"),
-                    "name": r.get("name") or "",
-                    "rarity": r.get("rarity") or tname,
-                    "rarityColor": RARITY_COLOR.get(r.get("rarity") or tname, "#C8AA6E"),
-                    "pickRate": r.get("pickRate") or 0,
-                    "winRate": r.get("winRate"),
-                    "deltaWinRate": r.get("deltaWinRate"),
-                    "smoothDelta": r.get("smoothDelta"),
-                    "games": r.get("games"),
-                    "grade": r.get("grade") or "",
-                    "source": r.get("source") or "hero",
-                    "score": r.get("score"),
-                    "rank": r.get("rank"),
-                    "iconUrl": asset_url(r.get("iconPath")) if r.get("iconPath") else "",
-                    "synergyItems": [{
-                        "id": si.get("itemId"),
-                        "name": si.get("name") or hx.item_name(si.get("itemId")) or str(si.get("itemId")),
-                        "games": si.get("games") or 0,
-                        "winRate": si.get("winRate"),
-                        "deltaWinRate": si.get("deltaWinRate"),
-                        "iconUrl": asset_url(a.item_icon(si.get("itemId"))) if si.get("itemId") else "",
-                    } for si in (r.get("synergyItems") or [])],
-                } for r in rows]
+                formatted_rows = []
+                for r in rows:
+                    aid_str = str(r.get("augmentId") or "")
+                    syn_list = syn_aug_items.get(aid_str) or (r.get("synergyItems") or [])
+                    pair_list = []
+                    for pe in (syn_pairs.get(aid_str) or [])[:3]:
+                        pid_str = str(pe.get("augmentId") or "")
+                        pair_list.append({
+                            "id": pe.get("augmentId"),
+                            "name": (syn_aug_by_id.get(pid_str) or {}).get("name") or pid_str,
+                            "reasons": pe.get("reasons") or [],
+                            "score": pe.get("score"),
+                            "kind": pe.get("kind") or "derived",
+                        })
+                    formatted_rows.append({
+                        "id": r.get("augmentId"),
+                        "name": r.get("name") or "",
+                        "rarity": r.get("rarity") or tname,
+                        "rarityColor": RARITY_COLOR.get(r.get("rarity") or tname, "#C8AA6E"),
+                        "pickRate": r.get("pickRate") or 0,
+                        "winRate": r.get("winRate"),
+                        "deltaWinRate": r.get("deltaWinRate"),
+                        "smoothDelta": r.get("smoothDelta"),
+                        "games": r.get("games"),
+                        "grade": r.get("grade") or "",
+                        "source": r.get("source") or "hero",
+                        "score": r.get("score"),
+                        "rank": r.get("rank"),
+                        "isBandGem": aid_str in syn_gems,
+                        "derivedPairs": pair_list,
+                        "iconUrl": asset_url(r.get("iconPath")) if r.get("iconPath") else "",
+                        "synergyItems": [{
+                            "id": si.get("itemId"),
+                            "name": si.get("name") or hx.item_name(si.get("itemId")) or str(si.get("itemId")),
+                            "games": si.get("games") or 0,
+                            "winRate": si.get("winRate"),
+                            "deltaWinRate": si.get("deltaVsControl") if si.get("deltaVsControl") is not None else si.get("deltaWinRate"),
+                            "deltaVsControl": si.get("deltaVsControl"),
+                            "iconUrl": asset_url(a.item_icon(si.get("itemId"))) if si.get("itemId") else "",
+                        } for si in syn_list[:3]],
+                    })
+                tencent_rec[tname] = formatted_rows
             for r in AGS.avoid(cid, limit=4):
                 rar = r.get("rarity") or ""
                 bad_aug_out.append({
@@ -1413,6 +1487,7 @@ class BridgeAPI:
             "spells": spells,
             "build": build_out,
             "coreBuilds": core_builds_out,
+            "recommendedItems": recommended_items_out,
             "balanceBuffs": BB.get_buffs(cid, "aram"),
             "skillOrder": so,
             "goodAugments": fmt_aug(mu.get("good")),
@@ -2184,14 +2259,31 @@ class BridgeAPI:
                 try:
                     import augment_stats as AGS
                     info = AGS.rank_of(cid, names)
+                    import live_winrate as LW
+                    import synergy_runtime as SYNR
+                    now = time.time()
+                    if now - self._live_cache["ts"] >= 1.5 or self._live_cache["raw"] is None:
+                        self._live_cache["raw"] = LW.fetch_allgamedata(timeout=0.8)
+                        self._live_cache["ts"] = now
+                    self._reset_picked_on_new_game(self._live_cache["raw"])
+                    owned_items = SYNR.extract_my_owned_items(self._live_cache["raw"])
+                    info = SYNR.enrich_augment_ranks(
+                        cid, info,
+                        picked_augments=self._picked_augments,
+                        owned_items=owned_items,
+                    )
                 except Exception:
-                    info = {}
+                    info = info or {}
             tier_rank = {}
             for nm, d in info.items():
                 if d.get("rank"):
                     tier_rank[nm] = d["rank"]
+            self._last_aug_cards = list(cards or [])
+            self._last_aug_geo = dict(geo or {}) if isinstance(geo, dict) else None
+            self._offer_active = any(c.get("matched") for c in (cards or ()))
             self._aug_last = {"cards": cards, "rank": tier_rank, "info": info,
-                              "championId": cid, "ts": time.time()}
+                              "championId": cid, "picked": list(self._picked_augments),
+                              "ts": time.time()}
             if self.cfg.get("augment_overlay_enabled"):
                 box_list = [c.get("box") for c in cards if c.get("box")]
                 cbox_list = [c.get("cardBox") for c in cards if c.get("cardBox")]
@@ -2209,15 +2301,228 @@ class BridgeAPI:
         except Exception as e:
             print("[augment] on_result 失败:", e)
 
+    @staticmethod
+    def _hit_test_card_at(cards, geo, px, py):
+        """判断物理屏幕坐标 (px, py) 是否命中候选海克斯卡或卡底选择按钮。"""
+        if not cards:
+            return None
+        ox, oy = ((geo or {}).get("origin") or (0, 0))
+        lx, ly = px - ox, py - oy
+        cboxes = (geo or {}).get("cardBoxes") or []
+        for idx, c in enumerate(cards):
+            bx = c.get("cardBox") or (cboxes[idx] if idx < len(cboxes) else None) or c.get("box")
+            if not bx or len(bx) < 4:
+                continue
+            x, y, w, h = bx
+            if x <= lx <= x + w and y <= ly <= y + int(h * 1.15):
+                nm = str(c.get("name") or "").strip()
+                if nm:
+                    return nm
+        return None
+
+    def _capture_pending_pick(self, px=None, py=None):
+        """左键点击瞬间记录候选海克斯（不直接入库，等选卡界面消失确认）。"""
+        if not self._offer_active or not self._last_aug_cards:
+            return None
+        try:
+            if px is None or py is None:
+                pt = _POINT()
+                if not _U32.GetCursorPos(ctypes.byref(pt)):
+                    return None
+                px, py = pt.x, pt.y
+            hit = self._hit_test_card_at(self._last_aug_cards, self._last_aug_geo, px, py)
+            if hit:
+                self._pending_pick = {"name": hit, "ts": time.time()}
+                return hit
+        except Exception:
+            pass
+        return None
+
+    def _start_pick_click_watcher(self):
+        if self._pick_watch_thread is not None and self._pick_watch_thread.is_alive():
+            return
+        self._pick_watch_stop.clear()
+
+        def _loop():
+            VK_LBUTTON = 0x01
+            was_down = False
+            while not self._pick_watch_stop.is_set() and not self._closing.is_set():
+                if not self._offer_active:
+                    was_down = False
+                    self._pick_watch_stop.wait(0.15)
+                    continue
+                down = bool(_U32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
+                if down and not was_down:
+                    self._capture_pending_pick()
+                was_down = down
+                self._pick_watch_stop.wait(0.025)
+
+        self._pick_watch_thread = threading.Thread(target=_loop, daemon=True)
+        self._pick_watch_thread.start()
+
+    def _stop_pick_click_watcher(self):
+        self._pick_watch_stop.set()
+        self._offer_active = False
+        self._pending_pick = None
+
     def _aug_on_state(self, st):
+        prev_state = (self._aug_state or {}).get("state")
         self._aug_state = st
+        cur_state = st.get("state")
+        if cur_state == "no_game":
+            self._picked_augments = []
+            self._last_aug_cards = []
+            self._pending_pick = None
+            self._offer_active = False
+        elif prev_state == "hit" and cur_state in ("scanning", "miss", "idle"):
+            self._offer_active = False
+            pend = self._pending_pick
+            self._pending_pick = None
+            if pend and (time.time() - float(pend.get("ts") or 0.0)) <= 2.5:
+                nm = pend.get("name")
+                if nm and nm not in self._picked_augments:
+                    self._picked_augments.append(nm)
+                    self._picked_augments = self._picked_augments[:4]
+        elif cur_state != "hit":
+            self._offer_active = False
         # 界面消失 -> 收起 badge
-        if st.get("state") in ("scanning", "no_game", "no_wgc", "miss", "idle"):
+        if cur_state in ("scanning", "no_game", "no_wgc", "miss", "idle"):
             if self._aug_bar is not None:
                 try:
                     self._aug_bar.hide_all()
                 except Exception:
                     pass
+
+    def set_picked_augments(self, items):
+        """手动同步本局已选海克斯（ID 或中文名列表，最多 4 张）。"""
+        clean = []
+        for x in (items or ()):
+            s = str(x or "").strip()
+            if s and s not in clean:
+                clean.append(s)
+        self._picked_augments = clean[:4]
+        return {"ok": True, "picked": list(self._picked_augments)}
+
+    def _reset_picked_on_new_game(self, live_raw):
+        """检测到 2999 游戏时间回退时判定为新对局，自动清空上局已选海克斯。"""
+        if not isinstance(live_raw, dict):
+            return False
+        try:
+            gt = float(((live_raw.get("gameData") or {}).get("gameTime")) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        reset = False
+        if gt > 0 and gt < 25.0 and self._last_live_game_time > 60.0:
+            self._picked_augments = []
+            self._pending_pick = None
+            reset = True
+        if gt > 0:
+            self._last_live_game_time = gt
+        return reset
+
+    def get_live_tab_hud(self):
+        """获取当前局内动态胜率 + 8 投指数 + 连携出装数据。"""
+        try:
+            import live_winrate as LW
+            import synergy_runtime as SYNR
+            cid = self._aug_current_champion()
+            now = time.time()
+            if now - self._live_cache["ts"] >= 1.5 or self._live_cache["raw"] is None:
+                self._live_cache["raw"] = LW.fetch_allgamedata()
+                self._live_cache["ts"] = now
+            raw = self._live_cache["raw"]
+            self._reset_picked_on_new_game(raw)
+            prior = 0.50
+            try:
+                if self.ctx and getattr(self.ctx, "lineup", None):
+                    p = self.ctx.lineup.get("myWinProb")
+                    if p is not None:
+                        prior = float(p)
+            except Exception:
+                pass
+            payload = SYNR.build_tab_hud_payload(
+                cid,
+                picked_augments=self._picked_augments,
+                prior_winrate=prior,
+                live_raw=raw,
+            )
+            return {"ok": True, **payload}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def _is_game_foreground(self):
+        """检查游戏主窗口是否处于前台，返回 (is_fg, origin, win_size)。"""
+        try:
+            hwnd = _U32.GetForegroundWindow()
+            if not hwnd:
+                return False, None, None
+            cls_buf = ctypes.create_unicode_buffer(128)
+            ttl_buf = ctypes.create_unicode_buffer(256)
+            _U32.GetClassNameW(ctypes.c_void_p(hwnd), cls_buf, 128)
+            _U32.GetWindowTextW(ctypes.c_void_p(hwnd), ttl_buf, 256)
+            if cls_buf.value != "RiotWindowClass" and "League of Legends (TM) Client" not in ttl_buf.value:
+                return False, None, None
+            rc = _RECT()
+            if not _U32.GetClientRect(ctypes.c_void_p(hwnd), ctypes.byref(rc)):
+                return True, None, None
+            pt = _POINT(0, 0)
+            _U32.ClientToScreen(ctypes.c_void_p(hwnd), ctypes.byref(pt))
+            return True, (int(pt.x), int(pt.y)), (int(rc.right - rc.left), int(rc.bottom - rc.top))
+        except Exception:
+            return False, None, None
+
+    def _start_tab_hud_watcher(self):
+        if self._tab_hud_thread is not None and self._tab_hud_thread.is_alive():
+            return
+        self._tab_hud_stop.clear()
+
+        def _loop():
+            VK_TAB = 0x09
+            shown = False
+            while not self._tab_hud_stop.is_set() and not self._closing.is_set():
+                if not self.cfg.get("tab_hud_enabled"):
+                    if shown and self._tab_hud_bar is not None:
+                        self._tab_hud_bar.hide()
+                        shown = False
+                    self._tab_hud_stop.wait(1.0)
+                    continue
+
+                is_fg, origin, win_size = self._is_game_foreground()
+                if not is_fg:
+                    if shown and self._tab_hud_bar is not None:
+                        self._tab_hud_bar.hide()
+                        shown = False
+                    self._tab_hud_stop.wait(0.4)
+                    continue
+
+                pressed = bool(_U32.GetAsyncKeyState(VK_TAB) & 0x8000)
+                if pressed:
+                    res = self.get_live_tab_hud()
+                    if res.get("ok") and (res.get("live") or res.get("synergyItems") or res.get("nextCoreItems")):
+                        if self._tab_hud_bar is None:
+                            import augment_overlay as AOV
+                            self._tab_hud_bar = AOV.TabHudBar()
+                        self._tab_hud_bar.show(res, origin=origin, win_size=win_size)
+                        shown = True
+                    self._tab_hud_stop.wait(0.25)
+                else:
+                    if shown and self._tab_hud_bar is not None:
+                        self._tab_hud_bar.hide()
+                        shown = False
+                    self._tab_hud_stop.wait(0.06)
+
+        self._tab_hud_thread = threading.Thread(target=_loop, daemon=True)
+        self._tab_hud_thread.start()
+
+    def _stop_tab_hud_watcher(self):
+        self._tab_hud_stop.set()
+        if self._tab_hud_bar is not None:
+            try:
+                self._tab_hud_bar.hide()
+                self._tab_hud_bar.destroy()
+            except Exception:
+                pass
+            self._tab_hud_bar = None
 
     def set_augment_ocr(self, enabled, overlay=None):
         """开关局内海克斯识别。overlay 不传则沿用配置。"""
@@ -2237,12 +2542,14 @@ class BridgeAPI:
                         on_state=self._aug_on_state,
                         save_debug=False)
                 self._aug_ocr.start()
+                self._start_pick_click_watcher()
                 if not self.cfg.get("augment_overlay_enabled") and self._aug_bar is not None:
                     try:
                         self._aug_bar.hide_all()
                     except Exception:
                         pass
             else:
+                self._stop_pick_click_watcher()
                 if self._aug_ocr is not None:
                     self._aug_ocr.stop()
                 if self._aug_bar is not None:
@@ -2258,6 +2565,93 @@ class BridgeAPI:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def set_tab_hud(self, enabled):
+        """独立开关按住 Tab 显示的动态胜率与连携出装浮层。"""
+        try:
+            enabled = bool(enabled)
+            self.cfg["tab_hud_enabled"] = enabled
+            _save_json(CONFIG_PATH, self.cfg)
+            if enabled:
+                self._start_tab_hud_watcher()
+            else:
+                self._stop_tab_hud_watcher()
+            return {"ok": True, "tabHud": enabled}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def preview_tab_hud(self, seconds=4.0):
+        """在屏幕上预览 Hextech Tab 扩展条（默认 4 秒，无需进对局即可检查样式与位置）。"""
+        try:
+            dur = max(1.5, min(10.0, float(seconds or 4.0)))
+            import augment_overlay as AOV
+            import live_winrate as LW
+            import synergy_runtime as SYNR
+
+            raw = LW.fetch_allgamedata(timeout=1.0)
+            cid = self._aug_current_champion() if raw else None
+            picked = list(self._picked_augments)
+            if not raw:
+                cid = cid or 157
+                picked = picked or ["3081"]
+                raw = {
+                    "activePlayer": {"riotId": "Preview#CN1", "currentGold": 1850.0},
+                    "allPlayers": [
+                        {"riotId": "Preview#CN1", "team": "ORDER", "level": 10, "isDead": False,
+                         "scores": {"kills": 6, "deaths": 3, "assists": 8}, "items": [{"itemID": 3032, "count": 1}]},
+                        {"riotId": "Enemy#CN1", "team": "CHAOS", "level": 9, "isDead": False,
+                         "scores": {"kills": 3, "deaths": 6, "assists": 4}, "items": [{"itemID": 3032, "count": 1}]},
+                    ],
+                    "gameData": {"gameTime": 495.0, "gameMode": "KIWI"},
+                    "events": {"Events": []},
+                }
+            payload = SYNR.build_tab_hud_payload(cid, picked_augments=picked, prior_winrate=0.52, live_raw=raw)
+            is_fg, origin, win_size = self._is_game_foreground()
+            self._tab_preview_seq += 1
+            my_seq = self._tab_preview_seq
+
+            def _run():
+                if self._tab_hud_bar is None:
+                    self._tab_hud_bar = AOV.TabHudBar()
+                self._tab_hud_bar.show(
+                    payload,
+                    origin=origin if is_fg else None,
+                    win_size=win_size if is_fg else None,
+                )
+                self._closing.wait(dur)
+                if self._tab_hud_bar is not None and my_seq == self._tab_preview_seq:
+                    fg_now, _, _ = self._is_game_foreground()
+                    tab_down = bool(self.cfg.get("tab_hud_enabled") and fg_now and (_U32.GetAsyncKeyState(0x09) & 0x8000))
+                    if not tab_down:
+                        self._tab_hud_bar.hide()
+
+            threading.Thread(target=_run, daemon=True).start()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def get_synergy_summary(self):
+        """读取本地海克斯协同与装备联动库 manifest 摘要。"""
+        try:
+            mp = os.path.join(_paths.ASSETS_DIR, "synergy_data", "manifest.json")
+            if not os.path.isfile(mp):
+                return {"ok": True, "exists": False}
+            with open(mp, "r", encoding="utf-8") as f:
+                m = json.load(f)
+            return {"ok": True, "exists": True, **m}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def sync_synergy_data(self):
+        """拉取最新 AramHex 公开表并重新生成本地海克斯协同与装备联动库。"""
+        try:
+            import preprocess_synergy as PS
+            cache_dir = os.path.join(_paths.ASSETS_DIR, "synergy_raw")
+            out_dir = os.path.join(_paths.ASSETS_DIR, "synergy_data")
+            PS.run(cache_dir=cache_dir, out_dir=out_dir)
+            return self.get_synergy_summary()
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def get_augment_status(self):
         try:
             snap = self._aug_ocr.snapshot() if self._aug_ocr else {}
@@ -2265,6 +2659,8 @@ class BridgeAPI:
                 "ok": True,
                 "enabled": bool(self.cfg.get("augment_ocr_enabled")),
                 "overlay": bool(self.cfg.get("augment_overlay_enabled")),
+                "tabHud": bool(self.cfg.get("tab_hud_enabled")),
+                "pickedAugments": list(self._picked_augments),
                 "running": bool(self._aug_ocr and self._aug_ocr.is_running()),
                 "state": self._aug_state.get("state") or "off",
                 "detail": self._aug_state.get("detail") or "",
@@ -2323,6 +2719,316 @@ class BridgeAPI:
             else:
                 MH.maybe_notify_streak(-3, enabled=True, position=pos, loss_threshold=3)
             return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ---------------------------------------------------------- 选人阶段原生绘制
+    def _ensure_cs_overlay(self):
+        if self._cs_overlay is None:
+            import champ_select_overlay as CSO
+            ov = CSO.ChampSelectOverlay()
+            ov.set_options(
+                enabled=bool(self.cfg.get("champ_select_overlay_enabled", True)),
+                bench=bool(self.cfg.get("champ_select_overlay_bench", True)),
+                team=bool(self.cfg.get("champ_select_overlay_team", True)),
+                spells=bool(self.cfg.get("champ_select_overlay_spells", True)),
+                offset_x=int(self.cfg.get("champ_select_overlay_offset_x") or 0),
+                offset_y=int(self.cfg.get("champ_select_overlay_offset_y") or 0),
+            )
+            self._cs_overlay = ov
+        return self._cs_overlay
+
+    def _hide_champ_select_overlay(self):
+        if time.time() < getattr(self, "_cs_preview_until", 0.0):
+            return
+        self._cs_overlay_key = None
+        if self._cs_overlay is not None:
+            try:
+                self._cs_overlay.hide_all()
+            except Exception:
+                pass
+
+    def _build_cs_overlay_payload(self, ctx):
+        import spell_stats as SPS
+
+        a = AS.get()
+        hx = self._ensure_hx()
+        mode = SPS.mode_from_queue(
+            getattr(ctx, "queue_id", None),
+            getattr(ctx, "queue_name", "") or "",
+            bench_enabled=bool(getattr(ctx, "bench_enabled", False)),
+            allow_subset_picks=bool(getattr(ctx, "allow_subset_picks", False)),
+        )
+        prio_set = set((getattr(self.auto, "cfg", {}) or {}).get("bench_priority") or [])
+
+        # 1) 顶部备战席（严格保持 LCU 原始下标顺序，绝不排序）
+        bench_items = []
+        if mode == "aram" and getattr(ctx, "bench_enabled", False):
+            for bcid in (getattr(ctx, "bench_champions", None) or [])[:10]:
+                cinfo = a.champion(bcid) or {}
+                hinfo = (hx.hero(bcid) or {}) if hx else {}
+                wr = cinfo.get("win_rate") if cinfo.get("win_rate") is not None else hinfo.get("win_rate")
+                wr_pct = round(float(wr) * 100.0, 1) if isinstance(wr, (int, float)) else SPS.hero_win_rate(bcid, mode="aram")
+                bb = BB.get_buffs(bcid, "aram") if bcid else None
+                buff_tag = ""
+                if isinstance(bb, dict):
+                    dd = bb.get("dmg_dealt") or 0
+                    if abs(dd) >= 5:
+                        buff_tag = f"{dd:+d}%"
+                rk, tot = hx.hero_rank(bcid) if (hx and bcid) else (None, 0)
+                bench_items.append({
+                    "championId": bcid,
+                    "winRate": wr_pct,
+                    "rank": rk,
+                    "total": tot,
+                    "inPriority": bcid in prio_set,
+                    "buffTag": buff_tag,
+                })
+
+        # 2) 左侧队友英雄胜率 + 近期状态画像
+        scout = getattr(ctx, "scout", None) or {}
+        risk_map = scout.get("risk") or {}
+        premade = scout.get("premade") or {}
+        try:
+            score_map = HS.get().all_scores_map()
+        except Exception:
+            score_map = {}
+
+        team_rows = []
+        slots = getattr(ctx, "my_slots", None) or getattr(ctx, "my_team", []) or []
+        for p in slots[:5]:
+            cid = int(p.get("championId") or p.get("pickIntent") or 0)
+            pu = p.get("puuid") or ""
+            pos = p.get("assignedPosition") or ""
+            lane = SPS.map_position_to_lane(pos) if mode == "sr" else None
+            lane_label = SPS.LANE_CN.get(lane, "") if lane else ""
+
+            hero_name = a.hero_name(cid) or p.get("heroName") or ("未选" if not cid else str(cid))
+            hero_wr = None
+            if cid:
+                if mode == "sr":
+                    hero_wr = SPS.hero_win_rate(cid, mode="sr", position=pos)
+                if hero_wr is None:
+                    hero_wr = p.get("winRate")
+                if hero_wr is None:
+                    cinfo = a.champion(cid) or {}
+                    hinfo = (hx.hero(cid) or {}) if hx else {}
+                    raw_wr = cinfo.get("win_rate") if cinfo.get("win_rate") is not None else hinfo.get("win_rate")
+                    if isinstance(raw_wr, (int, float)):
+                        hero_wr = round(float(raw_wr) * 100.0, 1)
+
+            sc = p.get("score")
+            if sc is None and pu:
+                cs = score_map.get(pu) or {}
+                if isinstance(cs.get("score"), (int, float)):
+                    sc = cs["score"]
+
+            g = premade.get(pu) if pu else None
+            extra = players.premade_text(g) if g else ""
+            if not extra and (p.get("_seen") or 0) > 0:
+                extra = f"遇{p['_seen']}次"
+
+            is_bot = (not pu) or pu.startswith("00000000-0000")
+            rk = risk_map.get(pu) if pu else None
+            if is_bot:
+                has_detail = False
+                tone, badge, evidence, compact_suffix = "muted", "", "", ""
+            elif rk:
+                if rk.get("tier") == "unknown" and not isinstance(sc, (int, float)) and not extra:
+                    has_detail = False
+                    tone, badge, evidence, compact_suffix = "muted", "", "", ""
+                elif rk.get("tier") == "unknown" and isinstance(sc, (int, float)) and not extra:
+                    has_detail = False
+                    tone, badge, evidence = "muted", "", ""
+                    compact_suffix = f"{int(round(sc))}分"
+                else:
+                    has_detail = True
+                    tone = rk.get("tone") or "normal"
+                    badge = rk.get("badge") or ""
+                    evidence = rk.get("evidence") or ""
+                    compact_suffix = ""
+            else:
+                mtag = p.get("_tag") or ""
+                if mtag in ("坑", "演员", "挂机"):
+                    has_detail = True
+                    tone, badge, evidence, compact_suffix = "danger", f"标记·{mtag}", "本地黑名单标记", ""
+                elif isinstance(sc, (int, float)) or extra:
+                    has_detail = True
+                    tone, badge = "muted", "侦查中"
+                    evidence = f"隐藏分 {int(round(sc))}" if isinstance(sc, (int, float)) else "正在分析近期战绩..."
+                    compact_suffix = ""
+                else:
+                    has_detail = False
+                    tone, badge, evidence, compact_suffix = "muted", "", "", ""
+
+            rk_h, tot_h = hx.hero_rank(cid) if (mode == "aram" and hx and cid) else (None, 0)
+            team_rows.append({
+                "laneLabel": lane_label,
+                "heroName": hero_name,
+                "heroWinRate": hero_wr,
+                "rank": rk_h,
+                "total": tot_h,
+                "isBot": is_bot,
+                "hasDetail": has_detail,
+                "compactSuffix": compact_suffix,
+                "tone": tone,
+                "badge": badge,
+                "extraBadge": extra,
+                "evidence": evidence,
+            })
+
+        # 3) 底部召唤师技能推荐与胜率对比
+        me = ctx.my_player()
+        spell_info = None
+        if me and me.get("championId"):
+            mcid = int(me["championId"])
+            cinfo = a.champion(mcid) or {}
+            spell_info = SPS.recommend_spells(
+                mcid,
+                mode=mode,
+                position=me.get("assignedPosition"),
+                current_spells=[me.get("spell1Id"), me.get("spell2Id")],
+                core=core,
+                roles=cinfo.get("roles"),
+            )
+
+        # 4) 2选1 / 3选1 可选英雄卡片
+        card_items = []
+        if mode == "aram" and getattr(ctx, "allow_subset_picks", False):
+            for scid in (getattr(ctx, "subset_champions", None) or [])[:4]:
+                cinfo = a.champion(scid) or {}
+                hinfo = (hx.hero(scid) or {}) if hx else {}
+                wr = cinfo.get("win_rate") if cinfo.get("win_rate") is not None else hinfo.get("win_rate")
+                wr_pct = round(float(wr) * 100.0, 1) if isinstance(wr, (int, float)) else SPS.hero_win_rate(scid, mode="aram")
+                dmg = (hx.hero_damage or {}).get(str(scid)) or {} if hx else {}
+                dtype = ("魔法" if (dmg.get("magic") or 0) >= 0.5 else "物理") if dmg else ""
+                bb = BB.get_buffs(scid, "aram") if scid else None
+                buff_bits = []
+                if isinstance(bb, dict):
+                    dd = bb.get("dmg_dealt") or 0
+                    dt = bb.get("dmg_taken") or 0
+                    if dd:
+                        buff_bits.append(f"输出{dd:+d}%")
+                    if dt:
+                        buff_bits.append(f"承伤{dt:+d}%")
+                tier_str = (hx.hero_tier(scid) if hx else "") or SPS.hero_tier(scid, mode="aram")
+                rk_c, tot_c = hx.hero_rank(scid) if (hx and scid) else (None, 0)
+                card_items.append({
+                    "championId": scid,
+                    "heroName": a.hero_name(scid) or hinfo.get("name") or str(scid),
+                    "winRate": wr_pct,
+                    "rank": rk_c,
+                    "total": tot_c,
+                    "tier": tier_str,
+                    "damageType": dtype,
+                    "buffText": " ".join(buff_bits),
+                    "inPriority": scid in prio_set,
+                })
+
+        return {
+            "mode": mode,
+            "benchEnabled": bool(getattr(ctx, "bench_enabled", False)),
+            "bench": bench_items,
+            "cards": card_items,
+            "team": team_rows,
+            "spells": spell_info,
+        }
+
+    def _push_champ_select_overlay(self, ctx, force=False):
+        if not self.cfg.get("champ_select_overlay_enabled", True):
+            self._hide_champ_select_overlay()
+            return
+        if time.time() < getattr(self, "_cs_preview_until", 0.0):
+            return
+        key = (
+            getattr(ctx, "overlay_key", None),
+            bool(getattr(ctx, "scout", None)),
+            bool(self.cfg.get("champ_select_overlay_bench", True)),
+            bool(self.cfg.get("champ_select_overlay_team", True)),
+            bool(self.cfg.get("champ_select_overlay_spells", True)),
+        )
+        if not force and key == self._cs_overlay_key:
+            return
+        self._cs_overlay_key = key
+        try:
+            payload = self._build_cs_overlay_payload(ctx)
+            self._ensure_cs_overlay().update(payload)
+        except Exception as e:
+            self._cs_last_error = f"{type(e).__name__}: {e}"
+            try:
+                sys.stderr.write(f"[cs_overlay] push failed: {self._cs_last_error}\n")
+            except Exception:
+                pass
+
+    def set_champ_select_overlay(self, enabled, bench=None, team=None, spells=None, offset_x=None, offset_y=None):
+        self.cfg["champ_select_overlay_enabled"] = bool(enabled)
+        if bench is not None:
+            self.cfg["champ_select_overlay_bench"] = bool(bench)
+        if team is not None:
+            self.cfg["champ_select_overlay_team"] = bool(team)
+        if spells is not None:
+            self.cfg["champ_select_overlay_spells"] = bool(spells)
+        if offset_x is not None:
+            self.cfg["champ_select_overlay_offset_x"] = int(offset_x)
+        if offset_y is not None:
+            self.cfg["champ_select_overlay_offset_y"] = int(offset_y)
+        _save_json(CONFIG_PATH, self.cfg)
+        if self._cs_overlay is not None or self.cfg["champ_select_overlay_enabled"]:
+            ov = self._ensure_cs_overlay()
+            ov.set_options(
+                enabled=self.cfg["champ_select_overlay_enabled"],
+                bench=self.cfg["champ_select_overlay_bench"],
+                team=self.cfg["champ_select_overlay_team"],
+                spells=self.cfg["champ_select_overlay_spells"],
+                offset_x=self.cfg["champ_select_overlay_offset_x"],
+                offset_y=self.cfg["champ_select_overlay_offset_y"],
+            )
+            if self.ctx and self.ctx.phase == "ChampSelect" and self.cfg["champ_select_overlay_enabled"]:
+                self._push_champ_select_overlay(self.ctx, force=True)
+        return {
+            "ok": True,
+            "champ_select_overlay_enabled": self.cfg["champ_select_overlay_enabled"],
+            "champ_select_overlay_bench": self.cfg["champ_select_overlay_bench"],
+            "champ_select_overlay_team": self.cfg["champ_select_overlay_team"],
+            "champ_select_overlay_spells": self.cfg["champ_select_overlay_spells"],
+        }
+
+    def preview_champ_select_overlay(self, mode="aram"):
+        try:
+            import champ_select_overlay as CSO
+            _hwnd, rect = CSO.find_client_window()
+            if not rect:
+                return {"ok": False, "error": "未检测到可见的 LOL 客户端窗口，请先打开客户端"}
+            ov = self._ensure_cs_overlay()
+            ov.set_options(
+                enabled=True,
+                bench=True,
+                team=True,
+                spells=True,
+                offset_x=int(self.cfg.get("champ_select_overlay_offset_x") or 0),
+                offset_y=int(self.cfg.get("champ_select_overlay_offset_y") or 0),
+            )
+            self._cs_preview_until = time.time() + 6.0
+            ov.update(CSO.sample_payload(mode=mode))
+
+            def _clear():
+                time.sleep(6.0)
+                if time.time() >= getattr(self, "_cs_preview_until", 0.0):
+                    if not (self.ctx and self.ctx.phase == "ChampSelect"):
+                        self._hide_champ_select_overlay()
+                    else:
+                        self._push_champ_select_overlay(self.ctx, force=True)
+
+            threading.Thread(target=_clear, daemon=True).start()
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    def sync_spell_stats_now(self):
+        try:
+            import sync_spell_stats as SSS
+            res = SSS.sync_all()
+            return res
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
@@ -3158,7 +3864,15 @@ class BridgeAPI:
         bb = hx.build(cid) if hx else None
         a = AS.get()
         hname = a.hero_name(cid) if cid else ""
-        return lcu_tools.apply_recommended_item_set(core, cid, bb, hero_name=hname, map_id=map_id)
+        custom_blocks = None
+        try:
+            import synergy_runtime as SYNR
+            custom_blocks = SYNR.build_item_set_blocks(cid, fallback_build=bb)
+        except Exception:
+            custom_blocks = None
+        return lcu_tools.apply_recommended_item_set(
+            core, cid, bb, hero_name=hname, map_id=map_id, custom_blocks=custom_blocks,
+        )
 
     def randomize_champ_select_skin(self, mode=None):
         m = mode or (self.auto.cfg or {}).get("skin_random_mode", "chroma_first")
@@ -3649,6 +4363,9 @@ def main():
                         phase = ph.strip('"')
                 if not (api.cfg.get("overlay_hide_ingame", True) and phase in ("GameStart", "InProgress", "Reconnect")):
                     api._show_overlay_now()
+            # 3) 若独立开启了按住 Tab 胜率/出装 HUD，则后台挂载监听器
+            if not api._closing.is_set() and api.cfg.get("tab_hud_enabled"):
+                api._start_tab_hud_watcher()
 
         threading.Thread(target=_boot_bg, daemon=True).start()
 
@@ -3663,6 +4380,13 @@ def main():
                 overlay.destroy()
             except Exception:
                 pass
+        cs_ov = getattr(api, "_cs_overlay", None)
+        api._cs_overlay = None
+        if cs_ov is not None:
+            try:
+                cs_ov.destroy()
+            except Exception:
+                pass
 
     def _stop_app_tasks():
         def _stop_augment():
@@ -3671,6 +4395,8 @@ def main():
             except Exception:
                 pass
             try:
+                api._stop_pick_click_watcher()
+                api._stop_tab_hud_watcher()
                 if api._aug_ocr is not None:
                     api._aug_ocr.stop()
             finally:
