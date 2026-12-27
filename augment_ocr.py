@@ -536,19 +536,20 @@ class WinOCR:
             pil_img = pil_img.convert("RGBA")
         w, h = pil_img.size
         wr = DataWriter()
-        wr.write_bytes(pil_img.tobytes("raw", "BGRA"))
-        sb = SoftwareBitmap(BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.PREMULTIPLIED)
-        sb.copy_from_buffer(wr.detach_buffer())
-
-        eng = self._get()
-        if eng is None:
-            return []
-
-        async def go():
-            r = await eng.recognize_async(sb)
-            return [line.text for line in r.lines]
-
+        sb = None
         try:
+            wr.write_bytes(pil_img.tobytes("raw", "BGRA"))
+            sb = SoftwareBitmap(BitmapPixelFormat.BGRA8, w, h, BitmapAlphaMode.PREMULTIPLIED)
+            sb.copy_from_buffer(wr.detach_buffer())
+
+            eng = self._get()
+            if eng is None:
+                return []
+
+            async def go():
+                r = await eng.recognize_async(sb)
+                return [line.text for line in r.lines]
+
             return self._run_coro(go())
         except Exception:
             try:
@@ -558,6 +559,16 @@ class WinOCR:
                 pass
             self._loop = None
             return []
+        finally:
+            if sb is not None:
+                try:
+                    sb.close()
+                except Exception:
+                    pass
+            try:
+                wr.close()
+            except Exception:
+                pass
 
     def recognize(self, pil_img, scale=2):
         """返回 (text, confidence_placeholder)，保持向后兼容。"""
@@ -875,23 +886,29 @@ class AugmentOCR:
         self._hwnd = hwnd
         _log("会话开始 hwnd=%d" % hwnd)
 
-        frame_slot = {"arr": None, "ts": 0.0, "n": 0}
+        frame_slot = {"arr": None, "ts": 0.0, "n": 0, "last_copy": 0.0}
         slot_lock = threading.Lock()
         closed = threading.Event()
 
-        # 用最小间隔开（40ms，25fps）；需要省 CPU 时在循环里主动 sleep 拉长，
-        # 但不能反过来 —— 开 250ms 就再也快不起来了。
+        # 用最小间隔开（40ms，25fps）；需要省 CPU/内存时在回调层直接丢帧，
+        # 避免非选卡期每 40ms 拷贝整帧 15~33MB BGRA 缓冲。
         cap = WindowsCapture(cursor_capture=False, draw_border=False,
                              window_hwnd=hwnd, minimum_update_interval=CONFIRM_INTERVAL)
 
         @cap.event
         def on_frame_arrived(frame, cc):
             try:
+                now = time.time()
+                min_gap = (CONFIRM_INTERVAL / 1000.0) if (now - self._last_hit_ts < CONFIRM_HOLD) else (IDLE_INTERVAL / 1000.0)
+                with slot_lock:
+                    if (now - frame_slot["last_copy"]) < min_gap:
+                        return
+                    frame_slot["last_copy"] = now
                 import numpy as np
                 arr = np.array(frame.frame_buffer, copy=True)  # 必须 copy
                 with slot_lock:
                     frame_slot["arr"] = arr
-                    frame_slot["ts"] = time.time()
+                    frame_slot["ts"] = now
                     frame_slot["n"] += 1
             except Exception:
                 pass

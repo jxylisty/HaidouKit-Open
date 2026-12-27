@@ -1161,14 +1161,26 @@ class BridgeAPI:
             return
         self._scout_key = key
 
+        def _apply_scout(out):
+            if isinstance(out, dict) and out.get("status") in ("ok", "partial", "local"):
+                if ctx is self.ctx:
+                    ctx.scout = out
+                    # 侦查（预组队 / 英雄使用 / 坑货评估）完成，立即推给前端与原生叠加层
+                    self._score_dirty = True
+                    if getattr(ctx, "phase", None) == "ChampSelect":
+                        try:
+                            self._push_champ_select_overlay(ctx, force=True)
+                        except Exception:
+                            pass
+
         def _w():
             try:
-                out = players.analyze(ctx, core, region=self.cfg.get("region", "HN1"))
-                if isinstance(out, dict) and out.get("status") in ("ok", "partial", "local"):
-                    if ctx is self.ctx:
-                        ctx.scout = out
-                        # 侦查（预组队 / 英雄使用 / 坑货评估）完成，同样要推给前端与原生叠加层
-                        self._score_dirty = True
+                out = players.analyze(
+                    ctx, core,
+                    region=self.cfg.get("region", "HN1"),
+                    on_partial=_apply_scout,
+                )
+                _apply_scout(out)
             except Exception:
                 pass
 
@@ -4366,6 +4378,13 @@ def main():
             # 3) 若独立开启了按住 Tab 胜率/出装 HUD，则后台挂载监听器
             if not api._closing.is_set() and api.cfg.get("tab_hud_enabled"):
                 api._start_tab_hud_watcher()
+            # 4) 后台预热海克斯协同库，消除首次选卡或按 Tab 时的冷启动延迟
+            if not api._closing.is_set():
+                try:
+                    import synergy_runtime as SYNR
+                    SYNR.load_synergy_data()
+                except Exception:
+                    pass
 
         threading.Thread(target=_boot_bg, daemon=True).start()
 

@@ -576,6 +576,19 @@ class _Layer(threading.Thread):
             if self._hwnd:
                 _u32.ShowWindow(self._hwnd, 0)  # SW_HIDE
 
+    def show_existing(self):
+        """内容未变化时直接重新显示已有分层窗口，零 Pillow 重绘开销。"""
+        with self._op_lock:
+            if not self._hwnd:
+                return False
+            x, y, w, h = self.rect
+            _u32.SetWindowPos(
+                self._hwnd, HWND_TOPMOST, x, y, w, h,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW,
+            )
+            _u32.ShowWindow(self._hwnd, 5)  # SW_SHOW
+            return True
+
     def destroy(self):
         self._stop_ev.set()
         if self.is_alive() and threading.current_thread() is not self:
@@ -820,10 +833,46 @@ class AugmentBar:
 
 _ITEM_ICON_CACHE = {}
 _ITEM_ICON_LOCK = threading.Lock()
+_ITEM_ICON_FETCHING = set()
+_ITEM_ICON_FAIL_TS = {}
+_ITEM_ICON_VER = 0
+
+
+def _download_item_icon_async(iid, cache_dir, cache_path):
+    """后台下载缺失装备图标，避免阻塞 Tab HUD 渲染线程。"""
+    global _ITEM_ICON_VER
+    import time as _t
+
+    try:
+        import urllib.request
+        url = f"https://game.gtimg.cn/images/lol/act/img/item/{iid}.png"
+        req = urllib.request.Request(url, headers={"User-Agent": "HaidouKit/5"})
+        with urllib.request.urlopen(req, timeout=2.0) as r:
+            raw = r.read()
+        if raw:
+            os.makedirs(cache_dir, exist_ok=True)
+            tmp = cache_path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, cache_path)
+            with _ITEM_ICON_LOCK:
+                _ITEM_ICON_VER += 1
+                _ITEM_ICON_FAIL_TS.pop(iid, None)
+            return
+        with _ITEM_ICON_LOCK:
+            _ITEM_ICON_FAIL_TS[iid] = _t.time()
+    except Exception:
+        with _ITEM_ICON_LOCK:
+            _ITEM_ICON_FAIL_TS[iid] = _t.time()
+    finally:
+        with _ITEM_ICON_LOCK:
+            _ITEM_ICON_FETCHING.discard(iid)
 
 
 def _load_item_icon_rgba(item_id, size):
-    """读取并缓存官方装备图标（先查本地 assets，缺失时短超时拉取并落盘到 items_cache）。"""
+    """读取并缓存官方装备图标（热路径零网络阻塞：缺失时后台异步拉取并落盘）。"""
+    import time as _t
+
     try:
         iid = int(item_id)
     except (TypeError, ValueError):
@@ -845,7 +894,8 @@ def _load_item_icon_rgba(item_id, size):
         import assets as AS
         p = AS.get().item_icon(iid)
         if p and os.path.isfile(p):
-            img = Image.open(p).convert("RGBA")
+            with Image.open(p) as im:
+                img = im.convert("RGBA")
     except Exception:
         img = None
 
@@ -861,28 +911,22 @@ def _load_item_icon_rgba(item_id, size):
 
     if img is None and os.path.isfile(cache_path):
         try:
-            img = Image.open(cache_path).convert("RGBA")
+            with Image.open(cache_path) as im:
+                img = im.convert("RGBA")
         except Exception:
             img = None
 
-    # 3) 短超时拉取 gtimg 官方装备图标并缓存
+    # 3) 缺失时仅触发后台异步拉取（负缓存 60s），绝不阻塞渲染线程
     if img is None:
-        try:
-            import io
-            import urllib.request
-            url = f"https://game.gtimg.cn/images/lol/act/img/item/{iid}.png"
-            req = urllib.request.Request(url, headers={"User-Agent": "HaidouKit/5"})
-            with urllib.request.urlopen(req, timeout=1.2) as r:
-                raw = r.read()
-            if raw:
-                os.makedirs(cache_dir, exist_ok=True)
-                with open(cache_path, "wb") as f:
-                    f.write(raw)
-                img = Image.open(io.BytesIO(raw)).convert("RGBA")
-        except Exception:
-            img = None
-
-    if img is None:
+        with _ITEM_ICON_LOCK:
+            last_fail = _ITEM_ICON_FAIL_TS.get(iid, 0.0)
+            if iid not in _ITEM_ICON_FETCHING and (_t.time() - last_fail) >= 60.0:
+                _ITEM_ICON_FETCHING.add(iid)
+                threading.Thread(
+                    target=_download_item_icon_async,
+                    args=(iid, cache_dir, cache_path),
+                    daemon=True,
+                ).start()
         return None
 
     resized = img.resize((sz, sz), Image.LANCZOS)
@@ -907,8 +951,8 @@ def render_tab_hud_rgba(w, h, payload, scale=2):
     from PIL import Image, ImageDraw
 
     out_w, out_h = max(420, int(w)), max(96, int(h))
-    # 以 720px 逻辑宽为设计基准，按目标输出宽度自动拉高内部超采样倍率，最后 LANCZOS 缩放到 (out_w, out_h)
-    ss = max(2, int(round(max(1, int(scale)) * (float(out_w) / 720.0))))
+    # 恒定最高 2x 超采样（1440×228 -> 目标输出尺寸），兼顾 2K/4K 锐度与 ~50% 重绘耗时降幅
+    ss = max(1, min(2, int(scale)))
     base_w = 720
     base_h = max(96, int(round(base_w * float(out_h) / float(out_w))))
     cw, ch = base_w * ss, base_h * ss
@@ -963,16 +1007,24 @@ def render_tab_hud_rgba(w, h, payload, scale=2):
         outline=(200, 170, 110, 255),
     )
 
-    # 3) 左右分栏分割线（x ≈ 41.5%）
+    # 3) 左右分栏分割线（x ≈ 41.5%，numpy 向量化生成渐变条）
     split_x = int(cw * 0.415)
     div_top = in_pad + 8 * ss
     div_bot = ch - in_pad - 8 * ss
-    for dy_i in range(div_top, div_bot):
-        t_v = abs((dy_i - (div_top + div_bot) / 2.0) / max(1.0, (div_bot - div_top) / 2.0))
-        alp = int(round(170 * max(0.0, 1.0 - t_v ** 1.6)))
-        draw.point((split_x, dy_i), fill=(200, 170, 110, alp))
-        if ss >= 2:
-            draw.point((split_x + 1, dy_i), fill=(200, 170, 110, alp // 2))
+    div_h = div_bot - div_top
+    if div_h > 2:
+        t_v = np.abs(np.linspace(-1.0, 1.0, div_h, dtype=np.float32))
+        alp_col = np.round(170.0 * np.power(np.clip(1.0 - t_v, 0.0, 1.0), 1.6)).astype(np.uint8)
+        dw = 2 if ss >= 2 else 1
+        div_arr = np.zeros((div_h, dw, 4), dtype=np.uint8)
+        div_arr[:, :, 0] = 200
+        div_arr[:, :, 1] = 170
+        div_arr[:, :, 2] = 110
+        div_arr[:, 0, 3] = alp_col
+        if dw == 2:
+            div_arr[:, 1, 3] = alp_col // 2
+        div_img = Image.fromarray(div_arr, "RGBA")
+        canvas.paste(div_img, (split_x, div_top), div_img)
 
     # 4) 左区：实时动态胜率 + 双色能量条 + 8 投判定 + 经济等级差
     lx0 = in_pad + 12 * ss
@@ -1161,6 +1213,9 @@ class TabHudBar:
         self._layer = None
         self._lock = threading.Lock()
         self._scale = None
+        self._last_sig = None
+        self._last_img = None
+        self._shown = False
 
     def _dpi(self):
         if self._scale is None:
@@ -1168,6 +1223,9 @@ class TabHudBar:
         return self._scale
 
     def show(self, payload, origin=None, win_size=None):
+        import hashlib
+        import json
+
         s = self._dpi()
         pw, ph = physical_size()
         _, _, lw_scr, lh_scr = phys_to_logical((0, 0, pw, ph), s)
@@ -1184,19 +1242,47 @@ class TabHudBar:
         y = int(oy) + max(48, min(hl - target_h - bottom_guard, int(round(hl * 0.662))))
 
         rect = (x, y, target_w, target_h)
+        with _ITEM_ICON_LOCK:
+            icon_ver = _ITEM_ICON_VER
+        sig = hashlib.md5(
+            json.dumps(
+                {"p": payload, "sz": (target_w, target_h), "iv": icon_ver},
+                sort_keys=True, ensure_ascii=False, default=str,
+            ).encode("utf-8")
+        ).hexdigest()
+
         with self._lock:
             if self._layer is None:
                 self._layer = _Layer(rect)
                 self._layer.start()
             layer = self._layer
+            same_content = (self._last_sig == sig and self._last_img is not None)
+            cached_img = self._last_img if same_content else None
+
+        if same_content:
+            if layer.rect != rect:
+                layer.move(rect)
+            if self._shown:
+                return True
+            if layer.show_existing():
+                with self._lock:
+                    self._shown = True
+                return True
+
         if layer.rect != rect:
             layer.move(rect)
-        img = render_tab_hud_rgba(target_w, target_h, payload, scale=2)
-        return layer.paint_image(img)
+        img = cached_img if cached_img is not None else render_tab_hud_rgba(target_w, target_h, payload, scale=2)
+        ok = layer.paint_image(img)
+        with self._lock:
+            self._last_sig = sig
+            self._last_img = img
+            self._shown = bool(ok)
+        return ok
 
     def hide(self):
         with self._lock:
             layer = self._layer
+            self._shown = False
         if layer is not None:
             layer.hide()
 
@@ -1204,6 +1290,9 @@ class TabHudBar:
         with self._lock:
             layer = self._layer
             self._layer = None
+            self._shown = False
+            self._last_sig = None
+            self._last_img = None
         if layer is not None:
             layer.destroy()
 

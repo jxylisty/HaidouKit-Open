@@ -238,3 +238,28 @@ def test_hidpi_tab_hud_scales_proportionally():
         "synergyItems": [], "nextCoreItems": [], "recommendedItems": [],
     }, scale=2)
     assert img.size == (1075, 170)
+
+
+def test_missing_item_icon_never_blocks_render_thread():
+    import time
+    import urllib.request
+
+    def _slow_urlopen(*args, **kwargs):
+        time.sleep(2.0)
+        raise TimeoutError("blocked")
+
+    t0 = time.perf_counter()
+    with patch.object(urllib.request, "urlopen", side_effect=_slow_urlopen):
+        res = AOV._load_item_icon_rgba(99999991, 36)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert res is None
+    assert elapsed_ms < 100.0
+
+
+def test_load_item_prices_hits_process_cache():
+    import live_winrate as lw
+
+    p1 = lw.load_item_prices()
+    p2 = lw.load_item_prices()
+    assert p1 is p2
+    assert p1.get(3032, 0) > 0

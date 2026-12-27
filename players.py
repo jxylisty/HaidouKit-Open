@@ -51,6 +51,8 @@ _LOCK = threading.RLock()
 _tags = None
 _log = None
 _cache = None
+_SGP_SCOUT_CACHE = {}
+_SGP_SCOUT_TTL = 300.0
 
 
 # ---------------------------------------------------------------- 存储
@@ -467,24 +469,125 @@ def _norm_detail(d):
             "players": players}
 
 
-def _game_detail(core, port, token, gid):
+def _flush_cache():
+    with _LOCK:
+        store = _cache_store()
+        if len(store["games"]) > MAX_CACHED_GAMES:
+            ordered = sorted(store["games"].items(),
+                             key=lambda kv: kv[1].get("ts") or 0,
+                             reverse=True)
+            store["games"] = dict(ordered[:MAX_CACHED_GAMES])
+        _save(CACHE_PATH, store)
+
+
+def _game_detail(core, port, token, gid, save=True):
     with _LOCK:
         hit = _cache_store()["games"].get(str(gid))
         if hit:
-            return hit
+            return hit, False
     d = core.lcu_get(port, token, "/lol-match-history/v1/games/%s" % gid, timeout=4)
     norm = _norm_detail(d)
+    dirty = False
     if norm:
         with _LOCK:
             store = _cache_store()
             store["games"][str(gid)] = norm
-            if len(store["games"]) > MAX_CACHED_GAMES:
-                ordered = sorted(store["games"].items(),
-                                 key=lambda kv: kv[1].get("ts") or 0,
-                                 reverse=True)
-                store["games"] = dict(ordered[:MAX_CACHED_GAMES])
-            _save(CACHE_PATH, store)
-    return norm
+            dirty = True
+            if save:
+                if len(store["games"]) > MAX_CACHED_GAMES:
+                    ordered = sorted(store["games"].items(),
+                                     key=lambda kv: kv[1].get("ts") or 0,
+                                     reverse=True)
+                    store["games"] = dict(ordered[:MAX_CACHED_GAMES])
+                _save(CACHE_PATH, store)
+    return norm, dirty
+
+
+def _sgp_game_to_detail(ng):
+    """把 SGP 归一化对局转成 _norm_detail 格式，直接复用到预组队检测与英雄统计。"""
+    if not isinstance(ng, dict) or ng.get("isRemake"):
+        return None
+    qid = ng.get("queueId")
+    if qid in _CUSTOM_QUEUES:
+        return None
+    dur = int(ng.get("durationSeconds") or ng.get("duration") or 0)
+    if 0 < dur < _REMAKE_MAX_SECONDS:
+        return None
+    parts = ng.get("participants")
+    if not isinstance(parts, list) or len(parts) < 4:
+        return None
+    players_map = {}
+    for p in parts:
+        if not isinstance(p, dict):
+            continue
+        pu = p.get("puuid")
+        if not pu:
+            continue
+        players_map[pu] = {
+            "team": p.get("teamId"),
+            "championId": p.get("championId"),
+            "spell1Id": p.get("spell1Id"),
+            "spell2Id": p.get("spell2Id"),
+            "win": bool(p.get("win")),
+            "kills": int(p.get("kills") or 0),
+            "deaths": int(p.get("deaths") or 0),
+            "assists": int(p.get("assists") or 0),
+            "damage": int(p.get("damage") or 0),
+            "surrender": False,
+            "name": p.get("gameName") or p.get("summonerName") or "",
+        }
+    if len(players_map) < 4:
+        return None
+    return {
+        "ts": int(ng.get("gameCreation") or ng.get("ts") or 0),
+        "queue": qid,
+        "duration": dur,
+        "surrender": False,
+        "players": players_map,
+    }
+
+
+def _sgp_games_to_summary(pu, normed_games, limit=SCOUT_GAMES):
+    rows = []
+    for ng in (normed_games or []):
+        if not isinstance(ng, dict) or ng.get("isRemake"):
+            continue
+        qid = ng.get("queueId")
+        if qid in _CUSTOM_QUEUES:
+            continue
+        dur = int(ng.get("durationSeconds") or ng.get("duration") or 0)
+        if 0 < dur < _REMAKE_MAX_SECONDS:
+            continue
+        gid = ng.get("gameId")
+        if gid is None:
+            continue
+        try:
+            gid_key = int(gid) if str(gid).isdigit() else gid
+        except Exception:
+            gid_key = gid
+        me_p = next(
+            (p for p in (ng.get("participants") or []) if isinstance(p, dict) and p.get("puuid") == pu),
+            None,
+        )
+        if not me_p:
+            continue
+        row = {
+            "gameId": gid_key,
+            "ts": int(ng.get("gameCreation") or ng.get("ts") or 0),
+            "queue": qid,
+            "championId": me_p.get("championId"),
+            "spell1Id": me_p.get("spell1Id"),
+            "spell2Id": me_p.get("spell2Id"),
+            "kills": int(me_p.get("kills") or 0),
+            "deaths": int(me_p.get("deaths") or 0),
+            "assists": int(me_p.get("assists") or 0),
+        }
+        if me_p.get("win") is not None:
+            row["win"] = bool(me_p.get("win"))
+        rows.append(row)
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 def _norm_name(p):
@@ -1135,7 +1238,7 @@ def evaluate_teammate_risk(
     }
 
 
-def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
+def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1", on_partial=None):
     """侦查当前对局：预组队 + 英雄使用记录 + 队友状态评估。
 
     返回 dict：
@@ -1310,21 +1413,42 @@ def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
     # 只保留当前对局里的人（房间可能还留着上一把的人）
     lobby &= set(puuids)
 
-    # 优先走 SGP 批量拉取我方成员近期完整战绩（1 次请求拿全套伤害/承伤/治疗/队伍总计）
+    # 优先走 SGP 批量拉取我方成员近期完整战绩（带 5 分钟短缓存 + 侦查专用快超时）
+    # 拿到的对局含全 10 人数据，直接复用到 games 与 summaries，避免重复打 LCU！
     sgp_games_by_pu = {}
+    sgp_details = {}
+    sgp_summaries = {}
     my_puuids = [
         p.get("puuid")
         for p in my_list
         if isinstance(p, dict) and p.get("puuid")
     ]
-    if my_puuids:
+    now_ts = time.time()
+    to_fetch_sgp = []
+    with _LOCK:
+        for pu in my_puuids:
+            ck = (str(region or "HN1").upper(), pu)
+            hit = _SGP_SCOUT_CACHE.get(ck)
+            if hit and (now_ts - hit[0]) < _SGP_SCOUT_TTL:
+                sgp_games_by_pu[pu] = hit[1]
+            else:
+                to_fetch_sgp.append(pu)
+
+    if to_fetch_sgp:
         try:
             import history_store as _hs_mod
-            hs_inst = _hs_mod.HistoryStore.get()
+            hs_inst = _hs_mod.get() if hasattr(_hs_mod, "get") else _hs_mod.HistoryStore()
+
             def _fetch_sgp_one(pu):
-                raw_list = _hs_mod.HistoryStore._fetch_sgp_games(
-                    core, port, token, pu, max(12, int(max_games)), region
-                )
+                try:
+                    raw_list = _hs_mod.HistoryStore._fetch_sgp_games(
+                        core, port, token, pu, max(12, int(max_games)), region,
+                        timeout=3.5, max_retries=1,
+                    )
+                except TypeError:
+                    raw_list = _hs_mod.HistoryStore._fetch_sgp_games(
+                        core, port, token, pu, max(12, int(max_games)), region
+                    )
                 if raw_list is None:
                     return None
                 normed = []
@@ -1334,37 +1458,114 @@ def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
                         normed.append(ng)
                 return normed
 
-            with ThreadPoolExecutor(max_workers=5) as ex:
-                futs = {ex.submit(_fetch_sgp_one, pu): pu for pu in my_puuids}
+            with ThreadPoolExecutor(max_workers=min(5, len(to_fetch_sgp))) as ex:
+                futs = {ex.submit(_fetch_sgp_one, pu): pu for pu in to_fetch_sgp}
                 for fut in as_completed(futs):
                     pu = futs[fut]
                     try:
                         res = fut.result()
                         if res is not None:
                             sgp_games_by_pu[pu] = res
+                            with _LOCK:
+                                _SGP_SCOUT_CACHE[(str(region or "HN1").upper(), pu)] = (time.time(), res)
+                                if len(_SGP_SCOUT_CACHE) > 200:
+                                    oldest = sorted(_SGP_SCOUT_CACHE.items(), key=lambda kv: kv[1][0])[:80]
+                                    for ok_k, _ in oldest:
+                                        _SGP_SCOUT_CACHE.pop(ok_k, None)
                     except Exception:
                         pass
         except Exception:
-            sgp_games_by_pu = {}
+            pass
 
-    summaries, ok, fail = {}, 0, 0
-    try:
-        with ThreadPoolExecutor(max_workers=6) as ex:
-            futs = {ex.submit(_match_list, core, port, token, pu, max_games): pu
-                    for pu in puuids}
-            for fut in as_completed(futs):
-                pu = futs[fut]
-                try:
-                    rows = fut.result()
-                except Exception:
-                    rows = None
-                if rows is None:
-                    fail += 1
-                else:
-                    summaries[pu] = rows
-                    ok += 1
-    except Exception:
-        fail = len(puuids) - ok
+    # 把 SGP 已拉到的对局直接归一化进 sgp_details / sgp_summaries
+    for pu, normed in sgp_games_by_pu.items():
+        if not normed:
+            continue
+        srows = _sgp_games_to_summary(pu, normed, limit=max_games)
+        if srows:
+            sgp_summaries[pu] = srows
+        for ng in normed:
+            gid = ng.get("gameId")
+            if gid is None:
+                continue
+            try:
+                gid_key = int(gid) if str(gid).isdigit() else gid
+            except Exception:
+                gid_key = gid
+            if gid_key not in sgp_details:
+                det = _sgp_game_to_detail(ng)
+                if det:
+                    sgp_details[gid_key] = det
+
+    # 预计算我方得分均值，用于渐进回调
+    my_scores = [
+        float(p["score"])
+        for p in (getattr(ctx, "my_team", []) or [])
+        if isinstance(p, dict) and isinstance(p.get("score"), (int, float))
+    ]
+    team_avg_score = (sum(my_scores) / len(my_scores)) if my_scores else None
+
+    # 阶段 1 一旦完成，立刻通过 on_partial 把我方队友画像推给选人叠加层（无需等待敌方与 LCU 详情）
+    if callable(on_partial) and sgp_games_by_pu:
+        try:
+            p_intel, p_risk = {}, {}
+            for pu in puuids:
+                pm = player_meta.get(pu) or {}
+                src = sgp_games_by_pu.get(pu)
+                it = _analyze_player_intel(pu, pm, sgp_summaries.get(pu), sgp_details) if src else {}
+                rk = evaluate_teammate_risk(
+                    pu,
+                    cur_player=pm,
+                    recent_games=src,
+                    intel=it,
+                    score=pm.get("score"),
+                    team_avg_score=team_avg_score,
+                    manual_tag=pm.get("_tag") or "",
+                    manual_note=pm.get("_note") or "",
+                    seen_count=pm.get("_seen") or 0,
+                )
+                it["risk"] = rk
+                p_intel[pu] = it
+                p_risk[pu] = rk
+            p_groups = _build_groups(ctx, local_pairs, lobby)
+            p_out = dict(out)
+            p_out.update(
+                status="partial",
+                groups=p_groups,
+                premade={pu: g for g in p_groups for pu in g["puuids"]},
+                intel=p_intel,
+                risk=p_risk,
+                fetched={"players_ok": len(sgp_summaries), "players_fail": 0,
+                         "games": len(sgp_details), "game_ids": len(sgp_details),
+                         "sgp_ok": len(sgp_games_by_pu)},
+            )
+            on_partial(p_out)
+        except Exception:
+            pass
+
+    # 只对 SGP 未覆盖到的玩家（通常是敌方 5 人 + SGP 失败的队友）拉 LCU /matches
+    summaries = dict(sgp_summaries)
+    ok = len(sgp_summaries)
+    fail = 0
+    lcu_list_targets = [pu for pu in puuids if pu not in sgp_summaries]
+    if lcu_list_targets:
+        try:
+            with ThreadPoolExecutor(max_workers=min(6, len(lcu_list_targets))) as ex:
+                futs = {ex.submit(_match_list, core, port, token, pu, max_games): pu
+                        for pu in lcu_list_targets}
+                for fut in as_completed(futs):
+                    pu = futs[fut]
+                    try:
+                        rows = fut.result()
+                    except Exception:
+                        rows = None
+                    if rows is None:
+                        fail += 1
+                    else:
+                        summaries[pu] = rows
+                        ok += 1
+        except Exception:
+            fail = len(puuids) - ok
 
     gids = {}
     for rows in summaries.values():
@@ -1375,20 +1576,31 @@ def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
     ordered = sorted(gids.values(), key=lambda g: g.get("ts") or 0,
                      reverse=True)[:MAX_DETAIL_GAMES]
 
-    games = {}
-    try:
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            futs = {ex.submit(_game_detail, core, port, token, g["gameId"]): g["gameId"]
-                    for g in ordered}
-            for fut in as_completed(futs):
-                try:
-                    d = fut.result()
-                except Exception:
-                    d = None
-                if d:
-                    games[futs[fut]] = d
-    except Exception:
-        pass
+    # 复用 SGP 对局详情，仅对缺失的 gid 拉取 LCU /games/{gid}；批量结束后只写盘一次！
+    games = dict(sgp_details)
+    missing_gids = [
+        g["gameId"] for g in ordered
+        if g["gameId"] not in games and str(g["gameId"]) not in games
+    ]
+    cache_dirty = False
+    if missing_gids:
+        try:
+            with ThreadPoolExecutor(max_workers=min(8, len(missing_gids))) as ex:
+                futs = {ex.submit(_game_detail, core, port, token, gid, False): gid
+                        for gid in missing_gids}
+                for fut in as_completed(futs):
+                    try:
+                        d, dirty = fut.result()
+                    except Exception:
+                        d, dirty = None, False
+                    if d:
+                        games[futs[fut]] = d
+                    if dirty:
+                        cache_dirty = True
+        except Exception:
+            pass
+    if cache_dirty:
+        _flush_cache()
 
     hist_pairs = {}
     for game in games.values():
@@ -1406,13 +1618,6 @@ def analyze(ctx, core, max_games=SCOUT_GAMES, region="HN1"):
     usage = _usage_from_games(puuids, games)
     if not any(usage.values()):
         usage = _usage_from_log(puuids)
-
-    my_scores = [
-        float(p["score"])
-        for p in (getattr(ctx, "my_team", []) or [])
-        if isinstance(p, dict) and isinstance(p.get("score"), (int, float))
-    ]
-    team_avg_score = (sum(my_scores) / len(my_scores)) if my_scores else None
 
     intel_map = {}
     risk_map = {}

@@ -69,6 +69,7 @@ LANE_CN = {
 
 _LOCK = threading.RLock()
 _CACHE = {"path": None, "mtime": None, "data": None}
+_HIST_CACHE = {"path": None, "mtime": None, "index": {}}
 
 
 def spell_name(sid):
@@ -194,60 +195,88 @@ def hero_tier(champion_id, mode="aram", position=None, stats_path=None):
     return ""
 
 
-def _local_history_spells(champion_id, mode="aram", history_path=None):
+def _local_history_index(history_path=None):
+    """按 (path, mtime) 缓存 match_history_cache.json 的双招聚合索引，避免反复解析数 MB JSON。"""
     path = history_path or DEFAULT_HISTORY_CACHE
-    if not champion_id or not os.path.exists(path):
-        return [], None
+    if not path or not os.path.exists(path):
+        return {}
     try:
-        cid = int(champion_id)
+        mt = os.path.getmtime(path)
+    except OSError:
+        return {}
+    with _LOCK:
+        if _HIST_CACHE["path"] == path and _HIST_CACHE["mtime"] == mt:
+            return _HIST_CACHE["index"]
+    try:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except Exception:
-        return [], None
+        return {}
     games = (raw or {}).get("games") if isinstance(raw, dict) else None
     if not isinstance(games, dict):
-        return [], None
+        return {}
 
-    combos = {}
-    tot_w, tot_g = 0, 0
+    agg = {}
     for g in games.values():
         if not isinstance(g, dict) or g.get("isRemake"):
             continue
-        qid = g.get("queueId")
-        gmode = mode_from_queue(qid, g.get("queueName") or "")
-        if gmode != mode:
-            continue
+        gmode = mode_from_queue(g.get("queueId"), g.get("queueName") or "")
         for p in (g.get("participants") or []):
-            if not isinstance(p, dict) or p.get("championId") != cid:
+            if not isinstance(p, dict):
                 continue
+            cid_raw = p.get("championId")
             s1, s2 = p.get("spell1Id"), p.get("spell2Id")
             win = p.get("win")
-            if not (s1 and s2 and isinstance(win, bool)):
+            if not (cid_raw and s1 and s2 and isinstance(win, bool)):
                 continue
-            pair = tuple(sorted((int(s1), int(s2))))
-            rec = combos.setdefault(pair, {"ids": list(pair), "win": 0, "play": 0})
+            try:
+                key = (gmode, int(cid_raw))
+                pair = tuple(sorted((int(s1), int(s2))))
+            except (TypeError, ValueError):
+                continue
+            bucket = agg.setdefault(key, {"tot_g": 0, "tot_w": 0, "combos": {}})
+            rec = bucket["combos"].setdefault(pair, {"ids": list(pair), "win": 0, "play": 0})
             rec["play"] += 1
+            bucket["tot_g"] += 1
             if win:
                 rec["win"] += 1
-            tot_g += 1
-            if win:
-                tot_w += 1
+                bucket["tot_w"] += 1
 
-    if tot_g < 3:
+    index = {}
+    for key, bucket in agg.items():
+        tot_g = bucket["tot_g"]
+        if tot_g < 3:
+            continue
+        prior = bucket["tot_w"] / tot_g
+        out = []
+        for rec in bucket["combos"].values():
+            play = rec["play"]
+            out.append({
+                "ids": rec["ids"],
+                "win": rec["win"],
+                "play": play,
+                "winRate": round(rec["win"] / play, 4),
+                "pickRate": round(play / tot_g, 4),
+            })
+        out.sort(key=lambda x: (-x["play"], -x["winRate"]))
+        index[key] = (out, prior)
+
+    with _LOCK:
+        _HIST_CACHE["path"] = path
+        _HIST_CACHE["mtime"] = mt
+        _HIST_CACHE["index"] = index
+    return index
+
+
+def _local_history_spells(champion_id, mode="aram", history_path=None):
+    if not champion_id:
         return [], None
-    prior = tot_w / tot_g
-    out = []
-    for rec in combos.values():
-        play = rec["play"]
-        out.append({
-            "ids": rec["ids"],
-            "win": rec["win"],
-            "play": play,
-            "winRate": round(rec["win"] / play, 4),
-            "pickRate": round(play / tot_g, 4),
-        })
-    out.sort(key=lambda x: (-x["play"], -x["winRate"]))
-    return out, prior
+    try:
+        cid = int(champion_id)
+    except (TypeError, ValueError):
+        return [], None
+    idx = _local_history_index(history_path=history_path)
+    return idx.get((mode, cid), ([], None))
 
 
 def _select_best_and_alt(combos, prior=0.50):

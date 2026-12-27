@@ -863,7 +863,7 @@ class HistoryStore:
         return ""
 
     @staticmethod
-    def _fetch_sgp_games(core, port, token, puuid, count, region, tag=None):
+    def _fetch_sgp_games(core, port, token, puuid, count, region, tag=None, timeout=8, max_retries=3):
         import ssl
         import urllib.error
         import urllib.request
@@ -895,26 +895,28 @@ class HistoryStore:
             url = f"{host}/match-history-query/v1/products/lol/player/{quote(puuid, safe='')}/SUMMARY?{qs}"
 
             chunk = None
-            for attempt in range(3):
+            retries = max(1, int(max_retries or 1))
+            req_timeout = max(1.0, float(timeout or 8))
+            for attempt in range(retries):
                 try:
                     req = urllib.request.Request(url, headers={
                         "Authorization": f"Bearer {tok}",
                         "User-Agent": "LeagueOfLegendsClient",
                         "Accept": "application/json",
                     })
-                    with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
+                    with urllib.request.urlopen(req, timeout=req_timeout, context=ctx) as resp:
                         body = json.loads(resp.read().decode("utf-8"))
                     chunk = body.get("games") or []
                     had_ok_resp = True
                     break
                 except urllib.error.HTTPError as e:
-                    if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
                         time.sleep(0.8 * (attempt + 1))
                         continue
                     chunk = None
                     break
                 except Exception:
-                    if attempt < 2:
+                    if attempt < retries - 1:
                         time.sleep(0.5)
                         continue
                     chunk = None

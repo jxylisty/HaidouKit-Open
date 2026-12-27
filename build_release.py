@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VERSION = "v1.0.2"
+VERSION = "v1.1.0"
 APP_NAME = "HaidouKit-Open"
 DIST_DIR = os.path.join(ROOT, "dist", APP_NAME)
 ZIP_PATH = os.path.join(ROOT, f"{APP_NAME}-{VERSION}-win64.zip")
@@ -62,6 +62,14 @@ def main():
 
     if not os.path.isdir(DIST_DIR):
         raise RuntimeError(f"Expected dist dir missing: {DIST_DIR}")
+
+    # Copy bundled public spell stats if available locally so users have data out of the box
+    spell_src = os.path.join(ROOT, "data", "hero_spell_stats.json")
+    if os.path.isfile(spell_src):
+        spell_dst = os.path.join(DIST_DIR, "data", "hero_spell_stats.json")
+        os.makedirs(os.path.dirname(spell_dst), exist_ok=True)
+        shutil.copy2(spell_src, spell_dst)
+        print(f"Included {spell_dst}")
 
     print(f"Creating {ZIP_PATH} ...")
     with zipfile.ZipFile(ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED) as zf:

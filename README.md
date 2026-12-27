@@ -99,7 +99,7 @@
 
 ### 方式一：直接下载便携版（Windows 推荐）
 
-1. 前往 [Releases](https://github.com/jxylisty/HaidouKit-Open/releases) 下载最新的 `HaidouKit-Open-v1.0.2-win64.zip`。
+1. 前往 [Releases](https://github.com/jxylisty/HaidouKit-Open/releases) 下载最新的 `HaidouKit-Open-v1.1.0-win64.zip`。
 2. **先整包解压**（不要直接在压缩包内双击运行，也不要只拖出 exe），然后双击 `HaidouKit-Open.exe` 即可运行（首次启动会自动在后台拉取 DataDragon 与海克斯公开目录）。
 
 > **💡 双击打不开 / 启动报错排查**
@@ -136,7 +136,7 @@ pip install pyinstaller
 python build_release.py
 ```
 
-打包产物将输出在 `dist/HaidouKit-Open/` 与 `HaidouKit-Open-v1.0.2-win64.zip`。
+打包产物将输出在 `dist/HaidouKit-Open/` 与 `HaidouKit-Open-v1.1.0-win64.zip`。
 
 ---
 

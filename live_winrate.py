@@ -16,6 +16,7 @@ import json
 import math
 import os
 import ssl
+import threading
 import urllib.request
 
 try:
@@ -67,47 +68,60 @@ def _fmt_time(seconds):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+_ITEM_PRICE_CACHE = {}
+_ITEM_PRICE_LOCK = threading.Lock()
+_INSECURE_SSL_CTX = ssl.create_default_context()
+_INSECURE_SSL_CTX.check_hostname = False
+_INSECURE_SSL_CTX.verify_mode = ssl.CERT_NONE
+
+
 def load_item_prices(assets_dir=None):
-    """读取本地 item_metadata.json 构建 {itemId(int): totalPrice(int)}。"""
+    """读取本地 item_metadata.json 构建 {itemId(int): totalPrice(int)}（带 mtime 缓存）。"""
     if assets_dir is None:
         assets_dir = (
             _paths.ASSETS_DIR
             if _paths is not None and hasattr(_paths, "ASSETS_DIR")
             else os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
         )
+    key = os.path.abspath(assets_dir)
     candidates = sorted(
         glob.glob(os.path.join(assets_dir, "synergy_raw", "v*", "item_metadata.json")),
         reverse=True,
     )
     candidates.append(os.path.join(assets_dir, "item_metadata.json"))
-    for fp in candidates:
-        if not os.path.isfile(fp):
-            continue
-        try:
-            with open(fp, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            prices = {}
-            for k, v in (raw or {}).items():
-                if not str(k).isdigit() or not isinstance(v, dict):
-                    continue
-                total = int(v.get("total") or 0)
-                if total > 0:
-                    prices[int(k)] = total
-            if prices:
-                return prices
-        except Exception:
-            continue
-    return {}
+    chosen = next((fp for fp in candidates if os.path.isfile(fp)), None)
+    if not chosen:
+        return {}
+    try:
+        mt = os.path.getmtime(chosen)
+    except OSError:
+        mt = None
+    with _ITEM_PRICE_LOCK:
+        hit = _ITEM_PRICE_CACHE.get(key)
+        if hit and hit[0] == chosen and hit[1] == mt:
+            return hit[2]
+    prices = {}
+    try:
+        with open(chosen, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        for k, v in (raw or {}).items():
+            if not str(k).isdigit() or not isinstance(v, dict):
+                continue
+            total = int(v.get("total") or 0)
+            if total > 0:
+                prices[int(k)] = total
+    except Exception:
+        prices = {}
+    with _ITEM_PRICE_LOCK:
+        _ITEM_PRICE_CACHE[key] = (chosen, mt, prices)
+    return prices
 
 
 def fetch_allgamedata(timeout=1.8):
     """只读请求官方 Live Client Data API；不在对局中或失败时返回 None。"""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
     req = urllib.request.Request(LIVE_DATA_URL, headers={"User-Agent": "HaidouKit/5"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_INSECURE_SSL_CTX) as resp:
             if resp.status != 200:
                 return None
             return json.loads(resp.read().decode("utf-8"))

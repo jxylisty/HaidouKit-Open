@@ -13,7 +13,9 @@ champ_select_overlay.py —— LOL 选人阶段原生风格 Win32 分层叠加�
 - 不使用 SetWindowDisplayAffinity（规避 ACE 风险）
 - 仅在 ChampSelect 且客户端未被其他窗口遮挡时显示，切屏/进局自动隐藏
 """
+import collections
 import ctypes
+import collections
 import ctypes.wintypes as wt
 import hashlib
 import json
@@ -68,6 +70,8 @@ if os.name == "nt":
     _U32.IsWindowVisible.restype = wt.BOOL
     _U32.IsIconic.argtypes = [wt.HWND]
     _U32.IsIconic.restype = wt.BOOL
+    _U32.IsWindow.argtypes = [wt.HWND]
+    _U32.IsWindow.restype = wt.BOOL
     _U32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
     _U32.GetWindowRect.restype = wt.BOOL
     _U32.GetDC.argtypes = [wt.HWND]
@@ -724,16 +728,6 @@ def render_bench_rgba(w, h, bench_items, layout=None, scale=2):
     sh_norm = lay["bench_slot_h"]
 
     items = (bench_items or [])[:10]
-    wrs = [
-        (idx, it.get("winRate"))
-        for idx, it in enumerate(items)
-        if isinstance(it, dict) and it.get("championId") and isinstance(it.get("winRate"), (int, float))
-    ]
-    best_idx = -1
-    if len(wrs) >= 2:
-        top_idx, top_wr = max(wrs, key=lambda x: x[1])
-        if top_wr >= 51.0:
-            best_idx = top_idx
 
     for idx, item in enumerate(items):
         if not isinstance(item, dict) or not item.get("championId"):
@@ -1659,6 +1653,7 @@ class ChampSelectOverlay:
     def __init__(self):
         self._lock = threading.RLock()
         self._payload = None
+        self._payload_rev = 0
         self._enabled = True
         self._show_bench = True
         self._show_team = True
@@ -1667,8 +1662,10 @@ class ChampSelectOverlay:
         self._layers = {}
         self._stop_ev = threading.Event()
         self._tracker = None
-        self._cached_imgs = {}
-        self._card_order_cache = {}
+        self._cached_imgs = collections.OrderedDict()
+        self._sig_cache = {}
+        self._card_order_cache = collections.OrderedDict()
+        self._client_hwnd = None
 
     def _ensure_started(self):
         if not self._layers:
@@ -1696,6 +1693,8 @@ class ChampSelectOverlay:
     def update(self, payload):
         with self._lock:
             self._payload = payload
+            self._payload_rev += 1
+            self._sig_cache.clear()
             if not self._enabled or not payload:
                 self._hide_locked()
                 return
@@ -1705,6 +1704,8 @@ class ChampSelectOverlay:
     def hide_all(self):
         with self._lock:
             self._payload = None
+            self._payload_rev += 1
+            self._sig_cache.clear()
             self._hide_locked()
 
     def _hide_locked(self):
@@ -1713,6 +1714,44 @@ class ChampSelectOverlay:
 
     def _own_hwnds(self):
         return tuple(l.hwnd for l in self._layers.values() if l.hwnd)
+
+    def _lru_get_img(self, key):
+        img = self._cached_imgs.get(key)
+        if img is not None:
+            self._cached_imgs.move_to_end(key)
+        return img
+
+    def _lru_put_img(self, key, img, max_items=24):
+        self._cached_imgs[key] = img
+        self._cached_imgs.move_to_end(key)
+        while len(self._cached_imgs) > max_items:
+            self._cached_imgs.popitem(last=False)
+
+    def _sig_for(self, layer_name, size, data_obj):
+        skey = (layer_name, self._payload_rev, size)
+        hit = self._sig_cache.get(skey)
+        if hit is not None:
+            return hit
+        sig = hashlib.md5(
+            json.dumps(data_obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        self._sig_cache[skey] = sig
+        return sig
+
+    def _get_client_window_cached(self):
+        if os.name == "nt" and _U32 is not None and self._client_hwnd:
+            h_val = _hwnd_int(self._client_hwnd)
+            try:
+                if h_val and _U32.IsWindow(h_val):
+                    rect = _get_client_rect_on_screen(h_val)
+                    if rect:
+                        return h_val, rect
+            except Exception:
+                pass
+            self._client_hwnd = None
+        hwnd, rect = find_client_window(self._own_hwnds())
+        self._client_hwnd = hwnd
+        return hwnd, rect
 
     def _track_loop(self):
         while not self._stop_ev.is_set():
@@ -1724,7 +1763,7 @@ class ChampSelectOverlay:
                         self._hide_locked()
             except Exception:
                 pass
-            self._stop_ev.wait(0.08)
+            self._stop_ev.wait(0.12)
 
     def _render_and_apply_locked(self):
         payload = self._payload
@@ -1732,7 +1771,7 @@ class ChampSelectOverlay:
             self._hide_locked()
             return
 
-        client_hwnd, client_rect = find_client_window(self._own_hwnds())
+        client_hwnd, client_rect = self._get_client_window_cached()
         if not client_rect:
             self._hide_locked()
             return
@@ -1757,11 +1796,11 @@ class ChampSelectOverlay:
             if _rect_occluded_by(brect, occluders):
                 bench_layer.hide()
             else:
-                bsig = hashlib.md5(json.dumps({"b": bench_items, "sz": brect[2:]}, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-                img = self._cached_imgs.get(("bench", bsig))
+                bsig = self._sig_for("bench", brect[2:], {"b": bench_items, "sz": brect[2:]})
+                img = self._lru_get_img(("bench", bsig))
                 if img is None:
                     img = render_bench_rgba(brect[2], brect[3], bench_items, layout=lay, scale=2)
-                    self._cached_imgs[("bench", bsig)] = img
+                    self._lru_put_img(("bench", bsig), img)
                 bench_layer.update_image(brect, img, bsig, insert_after=insert_after, client_hwnd=client_hwnd)
         elif bench_layer is not None:
             bench_layer.hide()
@@ -1774,11 +1813,11 @@ class ChampSelectOverlay:
             if _rect_occluded_by(trect, occluders):
                 team_layer.hide()
             else:
-                tsig = hashlib.md5(json.dumps({"m": mode, "t": team_rows, "sz": trect[2:]}, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-                img = self._cached_imgs.get(("team", tsig))
+                tsig = self._sig_for("team", trect[2:], {"m": mode, "t": team_rows, "sz": trect[2:]})
+                img = self._lru_get_img(("team", tsig))
                 if img is None:
                     img = render_team_rgba(trect[2], trect[3], team_rows, mode=mode, layout=lay, scale=2)
-                    self._cached_imgs[("team", tsig)] = img
+                    self._lru_put_img(("team", tsig), img)
                 team_layer.update_image(trect, img, tsig, insert_after=insert_after, client_hwnd=client_hwnd)
         elif team_layer is not None:
             team_layer.hide()
@@ -1791,11 +1830,11 @@ class ChampSelectOverlay:
             if _rect_occluded_by(srect, occluders):
                 spell_layer.hide()
             else:
-                ssig = hashlib.md5(json.dumps({"s": sp, "sz": srect[2:]}, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-                img = self._cached_imgs.get(("spells", ssig))
+                ssig = self._sig_for("spells", srect[2:], {"s": sp, "sz": srect[2:]})
+                img = self._lru_get_img(("spells", ssig))
                 if img is None:
                     img = render_spells_rgba(srect[2], srect[3], sp, scale=2)
-                    self._cached_imgs[("spells", ssig)] = img
+                    self._lru_put_img(("spells", ssig), img)
                 spell_layer.update_image(srect, img, ssig, insert_after=insert_after, client_hwnd=client_hwnd)
         elif spell_layer is not None:
             spell_layer.hide()
@@ -1815,31 +1854,30 @@ class ChampSelectOverlay:
                 cards_layer.hide()
             else:
                 if 2 <= len(card_items) <= 3:
-                    ckey = (client_rect, tuple(sorted(int(c.get("championId") or 0) for c in card_items)))
+                    ckey = (client_rect[2], client_rect[3], tuple(sorted(int(c.get("championId") or 0) for c in card_items)))
                     ordered_ids = self._card_order_cache.get(ckey)
                     if ordered_ids is None:
                         verified = verify_card_order(card_items, client_rect=client_rect, layout=lay)
                         ordered_ids = tuple(int(c.get("championId") or 0) for c in verified)
                         self._card_order_cache[ckey] = ordered_ids
-                        if len(self._card_order_cache) > 16:
-                            self._card_order_cache.clear()
+                        self._card_order_cache.move_to_end(ckey)
+                        while len(self._card_order_cache) > 16:
+                            self._card_order_cache.popitem(last=False)
                         card_items = verified
                     else:
+                        self._card_order_cache.move_to_end(ckey)
                         by_id = {int(c.get("championId") or 0): c for c in card_items}
                         reordered = [by_id[cid] for cid in ordered_ids if cid in by_id]
                         if len(reordered) == len(card_items):
                             card_items = reordered
-                csig = hashlib.md5(json.dumps({"c": card_items, "sz": crect[2:]}, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
-                img = self._cached_imgs.get(("cards", csig))
+                csig = self._sig_for("cards", crect[2:], {"c": card_items, "sz": crect[2:]})
+                img = self._lru_get_img(("cards", csig))
                 if img is None:
                     img = render_cards_rgba(crect[2], crect[3], card_items, layout=lay, scale=2)
-                    self._cached_imgs[("cards", csig)] = img
+                    self._lru_put_img(("cards", csig), img)
                 cards_layer.update_image(crect, img, csig, insert_after=insert_after, client_hwnd=client_hwnd)
         elif cards_layer is not None:
             cards_layer.hide()
-
-        if len(self._cached_imgs) > 24:
-            self._cached_imgs.clear()
 
     def destroy(self):
         self._stop_ev.set()
